@@ -165,6 +165,14 @@ cp .env.example .env      # bot token, app token
 uv run scripts/start.py   # the turn logger, the announcer, the turn report, the out-of-office service and the bot
 ```
 
+To have them start by themselves after a restart of the PC, run
+`powershell -ExecutionPolicy Bypass -File scripts\install_startup.ps1`
+once. It puts a "civ6 services" shortcut in the Startup folder
+(`shell:startup`), which opens a Windows Terminal tab at sign-in, waits for
+the network and runs `start.py` (`scripts/start_at_logon.ps1`). They start
+when the user signs in, not before, and Civ 6 itself still has to be
+opened and the save loaded by hand.
+
 The Slack app needs Socket Mode on, an app-level token with
 `connections:write`, the bot scopes `app_mentions:read`, `im:history`,
 `im:write`, `chat:write`, `files:write` (screenshots) and `channels:history`, the bot events

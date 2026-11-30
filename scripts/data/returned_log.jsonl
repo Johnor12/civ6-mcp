@@ -76,3 +76,11 @@
 {"at": "2026-11-25T13:19:56-05:00", "turn": 58, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
 {"at": "2026-11-25T14:09:40-05:00", "turn": 59, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "returned", "by": "player"}
 {"at": "2026-11-25T14:09:41-05:00", "turn": 59, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "resumed", "by": "player"}
+{"at": "2026-11-30T10:38:21-05:00", "turn": 59, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "player"}
+{"at": "2026-11-30T10:38:23-05:00", "turn": 59, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
+{"at": "2026-11-30T11:27:58-05:00", "turn": 60, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "returned", "by": "player"}
+{"at": "2026-11-30T11:27:59-05:00", "turn": 60, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "resumed", "by": "player"}
+{"at": "2026-11-30T13:22:43-05:00", "turn": 60, "leader": "LEADER_JULIUS_CAESAR", "player": "Cameron", "event": "returned", "by": "player"}
+{"at": "2026-11-30T13:22:46-05:00", "turn": 60, "leader": "LEADER_JULIUS_CAESAR", "player": "Cameron", "event": "resumed", "by": "player"}
+{"at": "2026-11-30T14:01:47-05:00", "turn": 60, "leader": "LEADER_GENGHIS_KHAN", "player": "Randy", "event": "returned", "by": "player"}
+{"at": "2026-11-30T14:01:49-05:00", "turn": 60, "leader": "LEADER_GENGHIS_KHAN", "player": "Randy", "event": "resumed", "by": "player"}
