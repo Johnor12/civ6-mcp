@@ -66,3 +66,13 @@
 {"at": "2026-11-24T10:25:48-05:00", "turn": 55, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
 {"at": "2026-11-24T13:57:00-05:00", "turn": 56, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "claude"}
 {"at": "2026-11-24T13:57:01-05:00", "turn": 56, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "claude"}
+{"at": "2026-11-24T14:47:47-05:00", "turn": 57, "leader": "LEADER_VICTORIA", "player": "Jake DuRegger", "event": "returned", "by": "player"}
+{"at": "2026-11-24T14:47:48-05:00", "turn": 57, "leader": "LEADER_VICTORIA", "player": "Jake DuRegger", "event": "resumed", "by": "player"}
+{"at": "2026-11-24T14:55:13-05:00", "turn": 57, "leader": "LEADER_SUK_AL_HASAN", "player": "Jeffson", "event": "returned", "by": "player"}
+{"at": "2026-11-24T14:55:15-05:00", "turn": 57, "leader": "LEADER_SUK_AL_HASAN", "player": "Jeffson", "event": "resumed", "by": "player"}
+{"at": "2026-11-24T16:47:16-05:00", "turn": 57, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "player"}
+{"at": "2026-11-24T16:47:19-05:00", "turn": 57, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
+{"at": "2026-11-25T13:19:55-05:00", "turn": 58, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "player"}
+{"at": "2026-11-25T13:19:56-05:00", "turn": 58, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
+{"at": "2026-11-25T14:09:40-05:00", "turn": 59, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "returned", "by": "player"}
+{"at": "2026-11-25T14:09:41-05:00", "turn": 59, "leader": "LEADER_CLEOPATRA", "player": "Aaron", "event": "resumed", "by": "player"}

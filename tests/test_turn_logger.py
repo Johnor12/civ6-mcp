@@ -161,10 +161,30 @@ class TestWorkdayHours:
         assert turn_logger.workday_deadline(_at(2, 16, 30), 3600) == _at(7, 9, 30)
         assert turn_logger.workday_deadline(_at(3, 10), 900) == _at(7, 9, 15)  # a turn that begins on the holiday
 
+    def test_an_early_close_ends_the_workday_then(self, monkeypatch):
+        monday = _at(0, 0).date()
+        monkeypatch.setattr(turn_logger, "EARLY_CLOSES", {monday: turn_logger.clock(16)})
+        assert turn_logger.is_workday(_at(0, 15, 59)) and not turn_logger.is_workday(_at(0, 16))
+        assert not turn_logger.is_day_off(monday)
+        assert turn_logger.workday_seconds(_at(0, 15), _at(0, 18)) == 3600
+        assert turn_logger.workday_seconds(_at(0, 16), _at(1, 10)) == 3600
+        assert turn_logger.workday_deadline(_at(0, 15, 30), 3600) == _at(1, 9, 30)
+        assert turn_logger.day_spans(monday)[-1][1] == turn_logger.clock(16)
+        assert turn_logger.is_workday(_at(1, 16, 30))  # Tuesday is untouched
+
+    def test_an_early_close_before_the_grace_period_drops_the_afternoon(self, monkeypatch):
+        monday = _at(0, 0).date()
+        monkeypatch.setattr(turn_logger, "EARLY_CLOSES", {monday: turn_logger.clock(12)})
+        assert turn_logger.day_spans(monday) == ((turn_logger.clock(9), turn_logger.clock(12)),)
+        assert turn_logger.workday_seconds(_at(0, 7), _at(0, 20)) == 3 * 3600
+
     def test_thanksgiving_2026_is_off(self):
         wednesday, monday = datetime(2026, 11, 25), datetime(2026, 11, 30)
-        assert turn_logger.workday_seconds(wednesday.replace(hour=16), monday.replace(hour=10)) == 2 * 3600
-        assert turn_logger.workday_deadline(wednesday.replace(hour=16, minute=30), 3600) == monday.replace(hour=9, minute=30)
+        # Wednesday ends at 16:00 (EARLY_CLOSES); Thursday and Friday are HOLIDAYS.
+        assert turn_logger.workday_seconds(wednesday.replace(hour=15), monday.replace(hour=10)) == 2 * 3600
+        assert turn_logger.workday_seconds(wednesday.replace(hour=16), monday.replace(hour=10)) == 3600
+        assert turn_logger.workday_deadline(wednesday.replace(hour=15, minute=30), 3600) == monday.replace(hour=9, minute=30)
+        assert turn_logger.workday_deadline(wednesday.replace(hour=16, minute=30), 3600) == monday.replace(hour=10)
 
     def test_workday_text_names_the_grace_period(self):
         assert turn_logger.WORKDAY == "9:00–12:15, 12:45–17:00, Mon–Fri (Fri until 16:00)"

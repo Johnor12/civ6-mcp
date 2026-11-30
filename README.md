@@ -248,7 +248,9 @@ and what the viewer can do about it), and an invite to
   reminder and no Play button comes due), no turn report that morning, and
   a turn that ends on one counts for the workday before. Add a date there
   and restart `start.py`; leave past ones in, since the turn times of
-  their weeks are worked out from the list.
+  their weeks are worked out from the list. For a workday that only ends
+  early, add the date and the time it ends to `EARLY_CLOSES` beside it:
+  the turn clocks stop then, and the day keeps its turn report.
 - **Live progress.** The bot's first reply is edited every few seconds with
   the elapsed time, one line per game action ("Warrior: move → (37,40)",
   "Research: Pottery", the end-turn result), Claude's narration and failed

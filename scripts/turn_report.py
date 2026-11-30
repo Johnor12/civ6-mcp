@@ -309,7 +309,7 @@ def report_data(
             })
 
     current = seq[-1]
-    spans = turn_logger.FRIDAY_SPANS if day.weekday() == 4 else turn_logger.WORKDAY_SPANS
+    spans = turn_logger.day_spans(day)
     info = {
         "generated": now.isoformat(timespec="seconds"),
         "day": day.isoformat(),

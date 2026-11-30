@@ -144,6 +144,13 @@ HOLIDAYS = frozenset({
     date(2026, 11, 26),  # Thanksgiving
     date(2026, 11, 27),  # the day after
 })
+# Workdays that end early, local dates: the time the day's workday time stops
+# at (day_spans). From then on the day is like a holiday: turn clocks stand
+# still and no reminder or limit comes due. It stays a workday otherwise, with
+# its own turn report and its own turns.
+EARLY_CLOSES = {
+    date(2026, 11, 25): clock(16),  # the day before Thanksgiving
+}
 
 
 @dataclass(frozen=True)
@@ -738,12 +745,24 @@ def is_day_off(day: date) -> bool:
     return day.weekday() >= 5 or day in HOLIDAYS
 
 
-def _workday_spans(day: date) -> list[tuple[datetime, datetime]]:
-    """`day`'s stretches of workday time (WORKDAY_SPANS, FRIDAY_SPANS on Friday), in order; none on a day off."""
+def day_spans(day: date) -> tuple[tuple[clock, clock], ...]:
+    """`day`'s stretches of workday time as clock times, in order; none on a day off.
+
+    WORKDAY_SPANS, FRIDAY_SPANS on a Friday, cut off at the day's time in
+    EARLY_CLOSES when it has one.
+    """
     if is_day_off(day):
-        return []
+        return ()
     spans = FRIDAY_SPANS if day.weekday() == 4 else WORKDAY_SPANS
-    return [(datetime.combine(day, a), datetime.combine(day, b)) for a, b in spans]
+    close = EARLY_CLOSES.get(day)
+    if close is None:
+        return spans
+    return tuple((a, min(b, close)) for a, b in spans if a < close)
+
+
+def _workday_spans(day: date) -> list[tuple[datetime, datetime]]:
+    """day_spans(day) as times on that day."""
+    return [(datetime.combine(day, a), datetime.combine(day, b)) for a, b in day_spans(day)]
 
 
 def is_workday(dt: datetime) -> bool:
