@@ -46,6 +46,16 @@ there (civ_mcp.turn_watch). turn_returned() is the turn's "returned" row
 while it still sits there; the turn announcer tells the player after 30
 seconds of that.
 
+Every headless Claude Code run the Slack bot or the out-of-office service
+starts for a turn (scripts/claude_runs.py) gets a row in
+scripts/data/run_log.jsonl (beside the turn log) when it is over: when it
+started and ended, the turn it was for and its Claude Code session. The
+processes that start the runs write it with log_run, not this script's
+loop. scripts/turn_times.py splits the play time of a turn Claude took
+into Claude's part (its runs) and the player's (the time between them,
+when Claude waited for the player's next message), and calls the turn
+hybrid when both had one.
+
 A row of the turn log can carry "ended", written by hand: the turn counts
 as over at that time instead of when the next one began, and the time in
 between counts for nobody (scripts/turn_times.py).
@@ -113,6 +123,7 @@ TURN_LOG_PATH = REPO_ROOT / "scripts" / "data" / "turn_log.jsonl"
 RELOAD_LOG_NAME = "reload_log.jsonl"  # beside the turn log
 TAKEN_LOG_NAME = "taken_log.jsonl"  # beside the turn log
 RETURNED_LOG_NAME = "returned_log.jsonl"  # beside the turn log
+RUN_LOG_NAME = "run_log.jsonl"  # beside the turn log
 SNAPSHOTS_DIR = snapshots_dir()  # the bridge mod's saves from each opening of the pause menu
 SNAPSHOT_KEEP_S = 7 * 86400  # how long a snapshot no reload log row names is kept (~2 MB each)
 WATCH_S = 1  # how often the loop reads what Lua.log gained
@@ -407,6 +418,63 @@ def log_returns(items: Iterable[TurnReturn], path: Path | None = None) -> int:
             f"{e.at:%H:%M:%S}",
         )
     return added
+
+
+def run_log_path(path: Path | None = None) -> Path:
+    """The run log beside the turn log at `path`."""
+    return (path or TURN_LOG_PATH).with_name(RUN_LOG_NAME)
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """A row of the run log: one headless Claude Code run for a turn, from its start to its end."""
+
+    start: datetime  # local time, naive
+    end: datetime
+    turn: int
+    leader: str
+    player: str  # whose turn it was for
+    session: str | None  # the Claude Code session it ran in
+
+    @property
+    def key(self) -> tuple[int, str, str]:
+        return self.turn, self.leader, self.player
+
+
+def read_runs(path: Path | None = None) -> list[RunRecord]:
+    """The run log's rows; `path` is the turn log beside it."""
+    run_path = run_log_path(path)
+    if not run_path.exists():
+        return []
+    rows = []
+    for line in run_path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+            rows.append(RunRecord(
+                _local(row["start"]), _local(row["end"]), int(row["turn"]), row["leader"], row["player"],
+                row.get("session"),
+            ))
+        except (ValueError, KeyError, TypeError):
+            log.warning("skipping a bad row in %s: %r", run_path, line)
+    return rows
+
+
+def log_run(
+    key: tuple[int, str, str], start: datetime, end: datetime, session: str | None = None, path: Path | None = None
+) -> None:
+    """Add a run log row: a Claude Code run for the turn `key` lasted from `start` to `end`.
+
+    `path` is the turn log; the run log is beside it.
+    """
+    turn, leader, player = key
+    row = {
+        "start": _stamp(start), "end": _stamp(end), "turn": turn, "leader": leader, "player": player,
+        "session": session,
+    }
+    run_path = run_log_path(path)
+    run_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(run_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
 
 
 def _local(at: str) -> datetime:

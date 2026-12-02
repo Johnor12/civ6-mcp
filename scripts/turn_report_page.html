@@ -100,7 +100,7 @@
         <div class="tt-legend">
           <span class="tt-key"><i class="tt-swatch"></i>Waiting to be started</span>
           <span class="tt-key"><i class="tt-swatch" data-tt-color="0"></i>Being played</span>
-          <span class="tt-key"><i class="tt-swatch" data-tt-color="1"></i>Played by Claude</span>
+          <span class="tt-key"><i class="tt-swatch" data-tt-color="1"></i>Claude working</span>
         </div>
       </div>
       <div class="tt-chart tt-h-timeline" id="timeline" data-draw="timeline" data-source="turns info players"></div>
@@ -119,6 +119,7 @@
 
     <ul class="tt-records" id="y-records" data-draw="y-records" data-source="records"></ul>
     <p class="tt-quiet" id="y-claude" hidden>Claude played <span data-draw="y-claude-turns" data-source="summary" data-field="claude_turns" data-where="scope=yesterday">—</span> of the day's turns as stand-in (for <span data-draw="y-claude-players" data-source="summary" data-field="claude_players" data-where="scope=yesterday">—</span>), in <span data-draw="y-claude-play" data-source="summary" data-field="claude_mean_play" data-where="scope=yesterday">—</span> on average. Those count towards the player's turn time but not their play time.</p>
+    <p class="tt-quiet" id="y-hybrid" hidden><span data-draw="y-hybrid-turns" data-source="summary" data-field="hybrid_turns" data-where="scope=yesterday">—</span> of the day's turns were hybrid (<span data-draw="y-hybrid-players" data-source="summary" data-field="hybrid_players" data-where="scope=yesterday">—</span>): the player took the turn through Claude over Slack, message by message. Claude was working for <span data-draw="y-hybrid-claude" data-source="summary" data-field="hybrid_claude" data-where="scope=yesterday">—</span> of their <span data-draw="y-hybrid-play" data-source="summary" data-field="hybrid_play" data-where="scope=yesterday">—</span> of play time; the rest was the player reading and writing. They count as the player's own turns.</p>
   </section>
 
   <section class="tt-section" id="trend">
@@ -203,6 +204,7 @@
 
     <ul class="tt-records" id="a-records" data-draw="a-records" data-source="records"></ul>
     <p class="tt-quiet" id="a-claude" hidden>Claude has played <span data-draw="a-claude-turns" data-source="summary" data-field="claude_turns" data-where="scope=all">—</span> turns as stand-in (for <span data-draw="a-claude-players" data-source="summary" data-field="claude_players" data-where="scope=all">—</span>), in <span data-draw="a-claude-play" data-source="summary" data-field="claude_mean_play" data-where="scope=all">—</span> on average.</p>
+    <p class="tt-quiet" id="a-hybrid" hidden><span data-draw="a-hybrid-turns" data-source="summary" data-field="hybrid_turns" data-where="scope=all">—</span> turns have been hybrid (<span data-draw="a-hybrid-players" data-source="summary" data-field="hybrid_players" data-where="scope=all">—</span>), taken by their player through Claude over Slack: Claude was working for <span data-draw="a-hybrid-claude" data-source="summary" data-field="hybrid_claude" data-where="scope=all">—</span> of their <span data-draw="a-hybrid-play" data-source="summary" data-field="hybrid_play" data-where="scope=all">—</span> of play time.</p>
   </section>
 
   <details class="tt-details" id="table-details">
@@ -219,6 +221,7 @@
             <th data-field="mean_play">Average play</th>
             <th data-field="play_turns">Turns with a play time</th>
             <th data-field="claude_turns">Played by Claude</th>
+            <th data-field="hybrid_turns">Hybrid</th>
             <th data-field="off_hours">Outside working hours</th>
           </tr>
         </thead>
@@ -232,6 +235,7 @@
     <div class="tt-notes">
       <p><b>Turn time</b> is waiting plus playing: the working hours that pass from the moment a turn reaches a player until they end it, plus any time they spend playing it outside working hours. A turn left overnight costs nothing for the night. Working hours are <span data-draw="workday" data-source="info" data-field="workday" data-row="0">—</span>.</p>
       <p><b>Play time</b> runs from pressing Start Turn to the end of the turn, at any hour. It has been recorded since 4 Nov 2026, and turns Claude played are left out of it.</p>
+      <p>A <b>hybrid turn</b> is one the player took through Claude over Slack, a message at a time. Claude holds the seat from the first message to the end of the turn, but only works while it answers one; in between it waits for the player. Such a turn counts as the player's own, with its whole play time, and the time Claude spent working is shown beside it. A turn Claude played alone, as stand-in, has no such gaps.</p>
       <p>A turn counts for the workday it ended in, and a workday runs until 9:00 the next one, so a turn finished in the evening or over the weekend belongs to the workday before.</p>
       <p><span data-draw="a-off-hours" data-source="summary" data-field="off_hours" data-where="scope=all">—</span> turns were begun and finished entirely outside working hours. They count as turns but are left out of the average, the median and the fastest turn.</p>
       <p>Fewest and most turns in a day only look at days when at least one turn was taken.</p>
@@ -310,6 +314,10 @@
     'y-claude-turns': () => sum('yesterday') && sum('yesterday').claude_turns,
     'y-claude-players': () => sum('yesterday') && sum('yesterday').claude_players,
     'y-claude-play': () => sum('yesterday') && sum('yesterday').claude_mean_play,
+    'y-hybrid-turns': () => sum('yesterday') && sum('yesterday').hybrid_turns,
+    'y-hybrid-players': () => sum('yesterday') && sum('yesterday').hybrid_players,
+    'y-hybrid-claude': () => sum('yesterday') && sum('yesterday').hybrid_claude,
+    'y-hybrid-play': () => sum('yesterday') && sum('yesterday').hybrid_play,
     'all-per-day': () => sum('all') && sum('all').turns_per_day,
     'all-mean-turn': () => sum('all') && sum('all').mean_turn,
     'all-mean-play': () => sum('all') && sum('all').mean_play,
@@ -325,6 +333,10 @@
     'a-claude-turns': () => sum('all') && sum('all').claude_turns,
     'a-claude-players': () => sum('all') && sum('all').claude_players,
     'a-claude-play': () => sum('all') && sum('all').claude_mean_play,
+    'a-hybrid-turns': () => sum('all') && sum('all').hybrid_turns,
+    'a-hybrid-players': () => sum('all') && sum('all').hybrid_players,
+    'a-hybrid-claude': () => sum('all') && sum('all').hybrid_claude,
+    'a-hybrid-play': () => sum('all') && sum('all').hybrid_play,
     'a-off-hours': () => sum('all') && sum('all').off_hours,
   };
   Object.keys(texts).forEach((name) => {
@@ -409,6 +421,7 @@
         const lines = [r.player, r[key] == null ? none : label.split(' by ')[0] + ' ' + hms(r[key]) + ' over ' + plural(r[countKey], noun)];
         if (key === 'mean_turn_s' && r.turns) lines.push('Longest turn ' + hms(r.max_turn_s), r.turns > 1 ? 'Median ' + hms(r.median_turn_s) : null);
         if (r.claude_turns) lines.push(plural(r.claude_turns, 'turn') + ' played by Claude');
+        if (r.hybrid_turns) lines.push(plural(r.hybrid_turns, 'hybrid turn') + ' (with Claude over Slack)');
         Array.from(row.children).forEach((cell) => {
           cell.addEventListener('pointermove', (event) => hover.show(event, lines));
           cell.addEventListener('pointerleave', hover.hide);
@@ -485,12 +498,21 @@
       const a = x(clamp(s)), w = x(clamp(k || e)), b = x(clamp(e));
       if (b <= a && !(s >= x0 && e <= x1)) { outside += 1; return; }
       if (w > a) svg.append('rect').attr('x', a).attr('y', y + 5).attr('width', Math.max(1, w - a - (k ? 1 : 0))).attr('height', 12).attr('rx', 2).style('fill', 'var(--cds-chart-muted)');
-      if (k) svg.append('rect').attr('x', Math.min(w, x.range()[1] - 2)).attr('y', y + 5).attr('width', Math.max(2, b - w)).attr('height', 12).attr('rx', 2).style('fill', r.claude ? C[1] : C[0]);
+      if (k) svg.append('rect').attr('x', Math.min(w, x.range()[1] - 2)).attr('y', y + 5).attr('width', Math.max(2, b - w)).attr('height', 12).attr('rx', 2).style('fill', r.claude && !r.hybrid ? C[1] : C[0]);
+      // A hybrid turn is the player's bar with the stretches Claude was working laid over it.
+      if (k && r.hybrid) (r.claude_spans || '').split(' ').filter(Boolean).forEach((span) => {
+        const [c0, c1] = span.split('/').map((iso) => x(clamp(at(iso))));
+        if (c1 > c0) svg.append('rect').attr('x', c0).attr('y', y + 5).attr('width', Math.max(1.5, c1 - c0)).attr('height', 12).style('fill', C[1]);
+      });
+      const until = k ? fmtClock(k) + ' to ' + (e > x1 ? fmtMoment(r.end) : fmtClock(e)) + ' (' + hms(r.play_s) + ')' : null;
       const lines = [
         r.player + ', turn ' + r.turn,
         'Turn time ' + hms(r.turn_s),
         'Arrived ' + (s < x0 ? fmtMoment(r.start) : fmtClock(s)),
-        k ? (r.claude ? 'Claude played it ' : 'Played ') + fmtClock(k) + ' to ' + (e > x1 ? fmtMoment(r.end) : fmtClock(e)) + ' (' + hms(r.play_s) + ')' : 'Ended ' + fmtClock(e) + ', Start Turn not recorded',
+        !k ? 'Ended ' + fmtClock(e) + ', Start Turn not recorded'
+          : r.hybrid ? 'Hybrid: played with Claude ' + until
+          : (r.claude ? 'Claude played it ' : 'Played ') + until,
+        k && r.hybrid ? 'Claude working ' + hms(r.claude_s) + ', ' + r.player + ' ' + hms(r.player_s) : null,
       ];
       svg.append('rect').attr('x', a - 3).attr('y', y).attr('width', Math.max(8, b - a + 6)).attr('height', rowH).attr('fill', 'transparent')
         .on('pointermove', (event) => hover.show(event, lines)).on('pointerleave', hover.hide);
@@ -556,7 +578,7 @@
     svg.append('rect').attr('x', DM.l).attr('y', 0).attr('width', x.range()[1] - DM.l).attr('height', DH - DM.b).attr('fill', 'transparent')
       .on('pointermove', function (event) {
         const d = nearestDay(days, x, event, this);
-        hover.show(event, [fmtDay(d.day), plural(d.turns, 'turn'), d.claude_turns ? plural(d.claude_turns, 'turn') + ' played by Claude' : null]);
+        hover.show(event, [fmtDay(d.day), plural(d.turns, 'turn'), d.claude_turns ? plural(d.claude_turns, 'turn') + ' played by Claude' : null, d.hybrid_turns ? plural(d.hybrid_turns, 'hybrid turn') : null]);
       })
       .on('pointerleave', hover.hide);
   });
@@ -682,17 +704,19 @@
       .forEach((r) => {
         const tr = make('tr');
         tr.dataset.key = encodeURIComponent(r.scope) + ',' + encodeURIComponent(r.player);
-        [r.player, r.turns, r.mean_turn, r.median_turn, r.max_turn, r.mean_play, r.play_turns, r.claude_turns, r.off_hours]
+        [r.player, r.turns, r.mean_turn, r.median_turn, r.max_turn, r.mean_play, r.play_turns, r.claude_turns, r.hybrid_turns == null ? 0 : r.hybrid_turns, r.off_hours]
           .forEach((v) => tr.append(make('td', '', v == null ? '—' : String(v))));
         body.append(tr);
       });
   });
 
-  // Swatches take the series colors; the stand-in sentences show only when Claude played a turn.
+  // Swatches take the series colors; the stand-in and hybrid sentences show only when there was such a turn.
   document.querySelectorAll('[data-tt-color]').forEach((e) => { e.style.background = C[Number(e.dataset.ttColor)]; });
   dash.onData(() => {
     const y = sum('yesterday'), a = sum('all');
     document.querySelectorAll('#y-claude').forEach((p) => { p.hidden = !(y && y.claude_turns > 0); });
     document.querySelectorAll('#a-claude').forEach((p) => { p.hidden = !(a && a.claude_turns > 0); });
+    document.querySelectorAll('#y-hybrid').forEach((p) => { p.hidden = !(y && y.hybrid_turns > 0); });
+    document.querySelectorAll('#a-hybrid').forEach((p) => { p.hidden = !(a && a.hybrid_turns > 0); });
   });
 </script>

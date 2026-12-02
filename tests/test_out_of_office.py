@@ -76,6 +76,7 @@ class Service:
         self.slack = FakeSlack()
         self.turns: list[TurnRecord] = []
         self.runs: list[tuple[str | None, str, str, list | None]] = []  # (dm, name, prompt, blocks)
+        self.run_turns: list[tuple | None] = []  # the turn each run was for, for the run log
         self.lock = RunLock(tmp_path / "claude_run.lock")
         monkeypatch.setattr(out_of_office, "STATE_PATH", tmp_path / "out_of_office.json")
         monkeypatch.setattr(out_of_office, "whose_turn", self._whose_turn)
@@ -95,8 +96,9 @@ class Service:
             return None
         return (self.turns.pop(0) if len(self.turns) > 1 else self.turns[0]), 0.0
 
-    def _play(self, client, claude, dm, name, prompt, intro, blocks=None):
+    def _play(self, client, claude, dm, name, prompt, intro, blocks=None, turn=None):
         self.runs.append((dm, name, prompt, blocks))
+        self.run_turns.append(turn)
 
     def vote(self, rec: TurnRecord = AIDAN_10, by: str = HELDI) -> str:
         requester, owner = SLACK_PLAYERS[by], out_of_office.player_named(rec.player)
@@ -129,6 +131,7 @@ def test_vote_passes_and_the_turn_is_played_at_once(service):
         "*Vote passed* (Heldi, Randy, John): Aidan is out of office for the rest of today, so I'm playing their turns."
     )
     [(dm, name, prompt, blocks)] = service.runs
+    assert service.run_turns == [AIDAN_10.key]
     assert dm == f"D{AIDAN}" and name == "Aidan"
     assert "because Aidan is out of office" in prompt and out_of_office.AWAY_NOTE in prompt
     assert any(e.get("action_id") == out_of_office.BACK_ACTION and e["value"] == "Aidan" for b in blocks for e in b.get("elements", []))

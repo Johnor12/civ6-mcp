@@ -599,7 +599,9 @@ def register(app: App, claude: str, lock: RunLock) -> None:
         )
 
         def run(prompt: str, resume: str | None = None) -> str | None:
-            return claude_runs.run_with_progress(client, channel, thread_ts, prompt.format(**fields), claude, resume=resume)
+            return claude_runs.run_with_progress(
+                client, channel, thread_ts, prompt.format(**fields), claude, resume=resume, turn=rec.key
+            )
 
         try:
             session = run(FOLLOW_UP_PROMPT, resume=session) if session else run(OWN_TURN_PROMPT)
@@ -689,7 +691,7 @@ def register(app: App, claude: str, lock: RunLock) -> None:
             intro = f"{yours}, so {sender.name} asked me to play it for you."
         else:
             intro = f"{yours}; {sender.name}, the game's admin, asked me to play it for you."
-        claude_runs.play_absent_turn(client, claude, dm, name, prompt, intro)
+        claude_runs.play_absent_turn(client, claude, dm, name, prompt, intro, turn=rec.key)
         turn_announcer.announce(client)
         current = whose_turn()
         after = current[0] if current else None

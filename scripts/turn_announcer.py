@@ -35,8 +35,10 @@ the one before: a turn finished overnight adds to its count.
   scripts/turn_times.py (the daily report's figures), so the turns that got
   a hand ping are accounted for too. A turn with a play time (from Start
   Turn to its end, at any hour) has it in brackets, marked when Claude took
-  the turn. Without a post of its own in the last LOOKBACK_S, the turns of
-  that stretch are listed.
+  the turn, and split into Claude's part and the player's when they played
+  it together over Slack (a hybrid turn, turn_times.is_hybrid). Without a
+  post of its own in the last LOOKBACK_S, the turns of that stretch are
+  listed.
 - After each of REMINDERS_S (15 and 30 minutes) of workday time: a reminder
   from the bot.
 - After turn_logger.TURN_LIMIT_S: a last message from the bot, saying any
@@ -333,12 +335,21 @@ def _recent(pt: turn_times.PlayerTurn, end: datetime) -> str:
     """'Heldi 30m 00s (play time: 10m 00s)', 'Randy 1h 05m 00s (Claude, play time: 4m 10s)' or just 'Cy 5m 00s'.
 
     The first figure is the turn time, wait plus play (turn_times.overall_minutes).
+    A hybrid turn, which its player took through Claude over Slack, has its
+    play time split into Claude's runs and the rest:
+    'Cy 40m 00s (hybrid, play time: 39m 00s = Claude 8m 00s + Cy 31m 00s)'.
     """
     text = f"{pt.player} {turn_times.hms(turn_times.overall_minutes(pt, end))}"
     take = turn_times.take_minutes(pt, end)
-    if take is not None:
-        text += f" ({'Claude, ' if pt.claude else ''}play time: {turn_times.hms(take)})"
-    return text
+    if take is None:
+        return text
+    if turn_times.is_hybrid(pt, end):
+        claude, mine = turn_times.claude_minutes(pt, end), turn_times.player_minutes(pt, end)
+        return (
+            f"{text} (hybrid, play time: {turn_times.hms(take)}"
+            f" = Claude {turn_times.hms(claude)} + {pt.player} {turn_times.hms(mine)})"
+        )
+    return f"{text} ({'Claude, ' if pt.claude else ''}play time: {turn_times.hms(take)})"
 
 
 def player_turns() -> list[turn_times.PlayerTurn] | None:

@@ -57,6 +57,10 @@ def game(tmp_path, monkeypatch):
             with open(turn_logger.taken_log_path(self.log_path), "a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
 
+        def run(self, start: datetime, end: datetime, turn: int, leader: str) -> None:
+            """A run log row: a Claude Code run the bot started for that turn."""
+            turn_logger.log_run((turn, leader, NAMES.get(leader, "Xi")), start, end, "S1", path=self.log_path)
+
         def _file(self, folder: Path, name: str, when: datetime) -> None:
             folder.mkdir(parents=True, exist_ok=True)
             f = folder / f"{name}.Civ6Save"
@@ -331,8 +335,8 @@ def test_report_data_has_yesterday_then_everything(game):
     ]
 
     assert data["days"] == [
-        {"day": "2026-10-27", "turns": 1, "mean_turn_s": 600, "mean_play_s": None, "claude_turns": 0},
-        {"day": "2026-10-28", "turns": 3, "mean_turn_s": 1400, "mean_play_s": None, "claude_turns": 0},
+        {"day": "2026-10-27", "turns": 1, "mean_turn_s": 600, "mean_play_s": None, "claude_turns": 0, "hybrid_turns": 0},
+        {"day": "2026-10-28", "turns": 3, "mean_turn_s": 1400, "mean_play_s": None, "claude_turns": 0, "hybrid_turns": 0},
     ]
     assert [(r["day"], r["player"], r["turns"], r["mean_turn_s"]) for r in data["player_days"]] == [
         ("2026-10-27", "Ann", 1, 600), ("2026-10-28", "Bob", 1, 1200), ("2026-10-28", "Cy", 1, 1800),
@@ -718,6 +722,118 @@ def test_claudes_turns_are_not_the_players_play_time(game):
     assert [pt.player for pt, _ in turn_times.claude_takes(done)] == ["Bob"]
     assert turn_times.mean_take_minutes(turn_times.claude_takes(done)) == 5
     assert [pt.player for pt, _ in turn_times.own_takes(done)] == ["Ann", "Di", "Ann"]
+
+
+def _hybrid_day(game) -> None:
+    """Ann plays by hand, Bob takes his turn through Claude in three messages, Claude plays Cy's as stand-in."""
+    game.row(at(10), 1, "LEADER_A", poll_s=0)
+    game.taken(at(10, 5), 1, "LEADER_A")  # Ann: 30 min, 25 of play time
+    game.row(at(10, 30), 1, "LEADER_B", poll_s=0)
+    game.run(at(10, 39, 50), at(10, 41), 1, "LEADER_B")  # "start my turn, how do things look?"
+    game.taken(at(10, 40), 1, "LEADER_B", by="claude")  # ten seconds into the first run
+    game.run(at(10, 50), at(10, 52), 1, "LEADER_B")  # a question
+    game.run(at(11, 25), at(11, 35, 10), 1, "LEADER_B")  # "do that and end the turn": over at 11:35
+    game.row(at(11, 35), 1, "LEADER_C", poll_s=0)
+    game.run(at(11, 39, 55), at(11, 45, 5), 1, "LEADER_C")  # the button: one run, seat to end
+    game.taken(at(11, 40), 1, "LEADER_C", by="claude")
+    game.row(at(11, 45), 1, "LEADER_D", poll_s=0)  # in progress
+
+
+def test_a_turn_taken_through_claude_by_message_is_hybrid(game):
+    _hybrid_day(game)
+    seq, _ = game.compute()
+    ann, bob, cy, _ = seq
+    done = turn_times.finished(seq)
+    end = dict((pt.player, end) for pt, end in done)
+    # Bob: 55 minutes with the seat open, Claude at work in 1 + 2 + 10 of them (the runs cut to the play time).
+    assert turn_times.claude_spans(bob, end["Bob"]) == [
+        (at(10, 40), at(10, 41)), (at(10, 50), at(10, 52)), (at(11, 25), at(11, 35)),
+    ]
+    assert (turn_times.take_minutes(bob, end["Bob"]), turn_times.claude_minutes(bob, end["Bob"])) == (55, 13)
+    assert turn_times.player_minutes(bob, end["Bob"]) == 42
+    assert turn_times.is_hybrid(bob, end["Bob"])
+    # Cy: Claude's one run covers the turn from the seat to the end, so nothing is left for Cy.
+    assert (turn_times.claude_minutes(cy, end["Cy"]), turn_times.player_minutes(cy, end["Cy"])) == (5, 0)
+    assert not turn_times.is_hybrid(cy, end["Cy"])
+    # Ann played by hand: no split.
+    assert turn_times.claude_minutes(ann, end["Ann"]) is None and not turn_times.is_hybrid(ann, end["Ann"])
+
+    assert [pt.player for pt, _ in turn_times.hybrid_takes(done)] == ["Bob"]
+    assert [pt.player for pt, _ in turn_times.claude_takes(done)] == ["Cy"]  # the stand-in turn only
+    assert [pt.player for pt, _ in turn_times.own_takes(done)] == ["Ann", "Bob"]  # the hybrid turn is Bob's own
+    averages = {a.player: a for a in turn_times.player_averages(done)}
+    assert (averages["Bob"].taken, averages["Bob"].take_mean_minutes) == (1, 55)
+    assert (averages["Cy"].taken, averages["Cy"].take_mean_minutes) == (0, None)
+
+
+def test_a_claude_turn_with_no_run_in_the_log_stays_claudes(game):
+    _taken_day(game)  # Bob's turn was taken by Claude, from before the run log
+    seq, _ = game.compute()
+    bob = seq[1]
+    end = seq[2].start
+    assert turn_times.claude_spans(bob, end) == [] and turn_times.claude_minutes(bob, end) is None
+    assert turn_times.player_minutes(bob, end) is None and not turn_times.is_hybrid(bob, end)
+
+
+def test_a_short_gap_between_runs_does_not_make_a_turn_hybrid(game):
+    game.row(at(10), 1, "LEADER_A", poll_s=0)
+    game.run(at(10, 0, 55), at(10, 4), 1, "LEADER_A")
+    game.taken(at(10, 1), 1, "LEADER_A", by="claude")
+    game.run(at(10, 4, 30), at(10, 10, 5), 1, "LEADER_A")  # 30 s later: under HYBRID_MIN_S
+    game.row(at(10, 10), 1, "LEADER_B", poll_s=0)
+    seq, _ = game.compute()
+    ann, bob = seq
+    assert turn_times.player_minutes(ann, bob.start) == 0.5
+    assert not turn_times.is_hybrid(ann, bob.start)
+    assert [pt.player for pt, _ in turn_times.claude_takes(turn_times.finished(seq))] == ["Ann"]
+
+
+def test_runs_before_a_player_took_their_own_turn_do_not_count(game):
+    # Ann asked Claude a question, then pressed Start Turn herself: Claude never took the seat.
+    game.row(at(10), 1, "LEADER_A", poll_s=0)
+    game.run(at(10, 1), at(10, 2), 1, "LEADER_A")
+    game.taken(at(10, 5), 1, "LEADER_A")
+    game.row(at(10, 30), 1, "LEADER_B", poll_s=0)
+    seq, _ = game.compute()
+    ann, bob = seq
+    assert ann.runs == [(at(10, 1), at(10, 2))]
+    assert turn_times.claude_minutes(ann, bob.start) is None and not turn_times.is_hybrid(ann, bob.start)
+
+
+def test_report_marks_and_splits_a_hybrid_turn(game):
+    _hybrid_day(game)
+    seq, _ = game.compute()
+    data = report(seq, date(2026, 10, 28))
+    for scope in ("yesterday", "all"):
+        figures = summary(data, scope)
+        assert (figures["play_turns"], figures["mean_play"]) == (2, "40m 00s")  # Ann 25, Bob 55; not Cy's 5
+        assert (figures["claude_turns"], figures["claude_players"], figures["claude_mean_play"]) == (1, "Cy", "5m 00s")
+        assert (figures["hybrid_turns"], figures["hybrid_players"]) == (1, "Bob")
+        assert (figures["hybrid_play"], figures["hybrid_claude"]) == ("55m 00s", "13m 00s")
+        assert [(r["player"], r["play_turns"], r["claude_turns"], r["hybrid_turns"])
+                for r in players(data, scope).values()] == [
+            ("Ann", 1, 0, 0), ("Bob", 1, 0, 1), ("Cy", 0, 1, 0), ("Di", 0, 0, 0),
+        ]
+    assert [(r["player"], r["claude"], r["hybrid"], r["play_s"], r["claude_s"], r["player_s"]) for r in data["turns"]] == [
+        ("Ann", False, False, 1500, None, None), ("Bob", True, True, 3300, 780, 2520), ("Cy", True, False, 300, 300, 0),
+    ]
+    assert data["turns"][0]["claude_spans"] == ""
+    assert data["turns"][1]["claude_spans"] == (
+        "2026-10-27T10:40:00/2026-10-27T10:41:00 2026-10-27T10:50:00/2026-10-27T10:52:00 "
+        "2026-10-27T11:25:00/2026-10-27T11:35:00"
+    )
+    assert (data["days"][0]["claude_turns"], data["days"][0]["hybrid_turns"]) == (1, 1)
+    no_hybrid = summary(report(turn_times.compute(game.log_path, game.saves)[0][:2], date(2026, 10, 28)), "all")
+    assert (no_hybrid["hybrid_turns"], no_hybrid["hybrid_players"], no_hybrid["hybrid_claude"]) == (0, "", None)
+
+
+def test_the_turn_list_says_how_a_hybrid_turn_split(game):
+    _hybrid_day(game)
+    seq, _ = game.compute()
+    text = turn_times.report(seq, [], turns=True)
+    assert "by Claude, play time: 55m 00s (hybrid: Claude 13m 00s, Bob 42m 00s);" in text
+    assert "by Claude, play time: 5m 00s (Claude 5m 00s, Cy 0m 00s);" in text
+    assert "Hybrid" in text and "of it Claude 13m 00s" in text
 
 
 def test_report_gives_the_play_time(game):

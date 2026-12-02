@@ -105,6 +105,33 @@ def test_a_run_that_never_began_has_no_session(claude):
     assert outcome.session is None and "no result" in outcome.reply
 
 
+@pytest.fixture
+def run_log(monkeypatch, tmp_path) -> Path:
+    """The turn log the run log sits beside."""
+    path = tmp_path / "turn_log.jsonl"
+    monkeypatch.setattr(claude_runs.turn_logger, "TURN_LOG_PATH", path)
+    return path
+
+
+def test_a_run_for_a_turn_goes_into_the_run_log(claude, run_log):
+    claude.outputs = [[init("S1"), result("S1")], [init("S1"), result("S1")], [init("S2")]]
+    for prompt, resume in (("how do things look?", None), ("end the turn", "S1"), ("play my turn", None)):
+        claude_runs.run_claude(prompt, "claude", lambda kind, text: None, resume=resume, turn=KEY)
+    runs = claude_runs.turn_logger.read_runs(run_log)
+    assert [(r.key, r.session) for r in runs] == [(KEY, "S1"), (KEY, "S1"), (KEY, "S2")]  # the crashed one too
+    assert all(r.start <= r.end for r in runs)
+
+
+def test_a_run_without_a_turn_and_a_lost_session_leave_no_row(claude, run_log):
+    claude.outputs = [[init("S1"), result("S1")]]
+    claude.run("whose turn is it?")  # no turn given
+    gone = result("S1", "", subtype="error_during_execution", is_error=True, errors=["No conversation found"])
+    claude.outputs = [[gone]]
+    with pytest.raises(claude_runs.SessionLost):
+        claude_runs.run_claude("and then?", "claude", lambda kind, text: None, resume="S1", turn=KEY)
+    assert claude_runs.turn_logger.read_runs(run_log) == []  # nothing ran: the bot starts over in a new session
+
+
 def test_the_session_is_kept_for_its_turn_only(monkeypatch, tmp_path):
     monkeypatch.setattr(claude_runs, "TURN_SESSION_PATH", tmp_path / "data" / "turn_session.json")
     assert claude_runs.turn_session(KEY) is None

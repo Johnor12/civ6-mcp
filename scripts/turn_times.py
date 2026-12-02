@@ -32,6 +32,19 @@ the player's: player_averages leaves it out of the player's play time
 and claude_takes lists it, while its turn time still counts for the player.
 Turns from before the taken log began have a workday time only.
 
+A turn Claude took is not always Claude's alone. A player can take their
+turn through Claude over Slack, one message at a time: Claude holds the
+seat the whole while but only works while a message is being answered, and
+the rest of the play time is the player reading, thinking and writing the
+next one. The run log (turn_logger.read_runs) has each of Claude's runs,
+so such a turn's play time splits into Claude's part (claude_minutes, its
+runs) and the player's (player_minutes, the rest). When the player's part
+reaches HYBRID_MIN_S the turn is hybrid (is_hybrid): it counts as the
+player's own (own_takes, with its whole play time) and not among the
+turns Claude took as stand-in (claude_takes); hybrid_takes lists it. A
+turn Claude took with no run in the log (before the run log began, or
+taken from a terminal) stays Claude's.
+
 A turn ends when the next one begins, unless its turn log row carries
 "ended" (written by hand, for a turn the system kept counting after its
 player was done: an end of turn the game interrupted without anyone being
@@ -103,6 +116,12 @@ SEATS: tuple[tuple[str, str], ...] = (
     ("LEADER_LIME_THULE_DAVE", "KIVIUQ"),
 )
 
+# How much of the play time of a turn Claude took must lie outside Claude's
+# runs for the turn to be hybrid. A stand-in run covers its turn from the
+# seat being taken to the end, so it leaves nothing; a player who sends a
+# second message has spent longer than this reading the first answer.
+HYBRID_MIN_S = 60
+
 # "<LEADER> <turn> <year BC|AD>" and whatever tag follows ("MCP", "MCP MIDTURN").
 SAVE_NAME = re.compile(r"^(?P<leader>.+?) (?P<turn>\d+) \d+ (?:BC|AD)(?: .*)?$")
 
@@ -132,6 +151,7 @@ class PlayerTurn:
     basis: str = ""  # autosave | row | save | row+save | interpolated
     taken: datetime | None = None  # first taken log row, the middle of its window; None: none
     claude: bool = False  # Claude took the seat on this turn
+    runs: list[tuple[datetime, datetime]] = field(default_factory=list)  # Claude's runs for this turn (run log)
     ended: datetime | None = None  # the turn log's "ended": it counts as over then, before the next one began
 
     @property
@@ -339,6 +359,7 @@ def compute(
     skipped = attach_saves(seq, saves_dir)
     estimate_starts(seq)
     attach_taken(seq, turn_logger.read_taken(log_path))
+    attach_runs(seq, turn_logger.read_runs(log_path))
     return seq, skipped
 
 
@@ -358,6 +379,20 @@ def attach_taken(seq: list[PlayerTurn], rows: list[turn_logger.TakenRecord]) -> 
         at = max(r.at - timedelta(seconds=r.poll_s / 2), pt.start)
         pt.taken = at if pt.taken is None else min(pt.taken, at)
         pt.claude = pt.claude or r.by == "claude"
+
+
+def attach_runs(seq: list[PlayerTurn], rows: list[turn_logger.RunRecord]) -> None:
+    """Give each player-turn Claude's runs for it (the run log's rows), in the order they began.
+
+    Rows of turns the log does not cover are passed over, and so are runs
+    begun after the turn's "ended".
+    """
+    index = {(pt.turn, pt.leader): pt for pt in seq}
+    for r in sorted(rows, key=lambda r: r.start):
+        pt = index.get((r.turn, r.leader))
+        if pt is None or (pt.ended is not None and r.start > pt.ended):
+            continue
+        pt.runs.append((r.start, r.end))
 
 
 def finished(seq: list[PlayerTurn]) -> list[tuple[PlayerTurn, datetime]]:
@@ -470,14 +505,68 @@ def take_minutes(pt: PlayerTurn, end: datetime) -> float | None:
     return (end - min(pt.taken, end)).total_seconds() / 60
 
 
+def claude_spans(pt: PlayerTurn, end: datetime) -> list[tuple[datetime, datetime]]:
+    """The stretches of a finished turn's play time in which Claude was working: its runs, cut to the play time.
+
+    A run begins before Claude takes the seat and ends after the turn has,
+    so the first is cut at the taking and the last at the end. Empty for a
+    turn Claude did not take, and for one with no run in the run log.
+    """
+    if not pt.claude or pt.taken is None:
+        return []
+    spans, upto = [], min(pt.taken, end)
+    for a, b in sorted(pt.runs):
+        a, b = max(a, upto), min(b, end)
+        if b > a:
+            spans.append((a, b))
+            upto = b
+    return spans
+
+
+def claude_minutes(pt: PlayerTurn, end: datetime) -> float | None:
+    """Claude's part of a finished turn's play time: the minutes its runs were under way; None if unknown.
+
+    Unknown for a turn Claude did not take and for one with no run in the
+    run log.
+    """
+    spans = claude_spans(pt, end)
+    return sum((b - a).total_seconds() for a, b in spans) / 60 if spans else None
+
+
+def player_minutes(pt: PlayerTurn, end: datetime) -> float | None:
+    """The player's part of the play time of a turn Claude took: what Claude's runs leave of it; None if unknown.
+
+    The time between the runs, when Claude had answered and waited for the
+    player's next message, and any time after the last run in which the
+    turn was still open.
+    """
+    take, claude = take_minutes(pt, end), claude_minutes(pt, end)
+    return None if take is None or claude is None else max(take - claude, 0.0)
+
+
+def is_hybrid(pt: PlayerTurn, end: datetime) -> bool:
+    """Whether a finished turn was played by its player and Claude together.
+
+    Claude took the seat, and its runs leave at least HYBRID_MIN_S of the
+    play time to the player.
+    """
+    mine = player_minutes(pt, end)
+    return mine is not None and mine * 60 >= HYBRID_MIN_S
+
+
 def own_takes(done: list[tuple[PlayerTurn, datetime]]) -> list[tuple[PlayerTurn, datetime]]:
-    """The turns among `done` that their player took (not Claude) with a known play time."""
-    return [(pt, end) for pt, end in done if pt.taken is not None and not pt.claude]
+    """The turns among `done` that their player took with a known play time: alone, or with Claude (is_hybrid)."""
+    return [(pt, end) for pt, end in done if pt.taken is not None and (not pt.claude or is_hybrid(pt, end))]
 
 
 def claude_takes(done: list[tuple[PlayerTurn, datetime]]) -> list[tuple[PlayerTurn, datetime]]:
-    """The turns among `done` that Claude took as stand-in."""
-    return [(pt, end) for pt, end in done if pt.claude]
+    """The turns among `done` that Claude took as stand-in: not the hybrid ones, which their player took part in."""
+    return [(pt, end) for pt, end in done if pt.claude and not is_hybrid(pt, end)]
+
+
+def hybrid_takes(done: list[tuple[PlayerTurn, datetime]]) -> list[tuple[PlayerTurn, datetime]]:
+    """The turns among `done` that their player and Claude played together (is_hybrid); own_takes has them too."""
+    return [(pt, end) for pt, end in done if is_hybrid(pt, end)]
 
 
 def timed_takes(done: list[tuple[PlayerTurn, datetime]]) -> list[tuple[PlayerTurn, datetime, float]]:
@@ -506,8 +595,8 @@ def player_averages(done: list[tuple[PlayerTurn, datetime]]) -> list[PlayerAvera
 
     The turn count and longest turn cover every turn, the mean and median
     only the workday_turns: players without one come last, by seat. The
-    play time covers only the turns the player took themselves
-    (own_takes): Claude's are in claude_takes.
+    play time covers only the turns the player took themselves, the hybrid
+    ones included (own_takes): Claude's are in claude_takes.
     """
     by_player: dict[str, list[tuple[PlayerTurn, datetime]]] = {}
     for pt, end in done:
@@ -544,12 +633,19 @@ def report(seq: list[PlayerTurn], skipped: list[str], turns: bool = False) -> st
     done = finished(seq)
     if not done:
         return "The log has only the turn in progress; nothing to measure yet."
+
+    def split(pt: PlayerTurn, end: datetime) -> str:
+        claude = claude_minutes(pt, end)
+        if claude is None:
+            return ""
+        return f" ({'hybrid: ' if is_hybrid(pt, end) else ''}Claude {hms(claude)}, {pt.player} {hms(player_minutes(pt, end))})"
+
     lines = []
     if turns:
         for pt, end in done:
             take = take_minutes(pt, end)
             taken = (
-                f"taken {pt.taken:%H:%M:%S}{' by Claude' if pt.claude else ''}, play time: {hms(take)}; "
+                f"taken {pt.taken:%H:%M:%S}{' by Claude' if pt.claude else ''}, play time: {hms(take)}{split(pt, end)}; "
                 if take is not None else ""
             )
             lines.append(
@@ -586,13 +682,21 @@ def report(seq: list[PlayerTurn], skipped: list[str], turns: bool = False) -> st
     claude = claude_takes(done)
     if claude:
         lines.append(f"{'Claude':<14}{'':>58}{take(mean_take_minutes(claude), len(claude)):>20}")
+    hybrid = hybrid_takes(done)
+    if hybrid:
+        parts = [claude_minutes(pt, end) for pt, end in hybrid]
+        lines.append(
+            f"{'Hybrid':<14}{'':>58}{take(mean_take_minutes(hybrid), len(hybrid)):>20}"
+            f"  of it Claude {hms(statistics.mean(parts))}"
+        )
     first, last = seq[0].start, seq[-1].start
     lines.append(
         f"\nTurn time: workday time ({turn_logger.WORKDAY}) from the turn's start to its end, plus play time "
         "outside it. The average and median leave out the turns with no workday time (off hrs: begun and "
         "finished outside it). "
         "Play time: from Start Turn (or Claude taking the seat) to the turn's end, at any hour; Claude's turns "
-        "are in its own row, not the player's. "
+        "are in its own row, not the player's. Hybrid: a turn Claude took whose player spent at least "
+        f"{HYBRID_MIN_S} s of the play time between Claude's runs (the run log); it counts in the player's row too. "
         f"{len(done)} player-turns from {first:%a %d %b %H:%M} to {last:%a %d %b %H:%M}; "
         f"{sum(bool(pt.saves) for pt in seq)} have a save of their own, "
         f"{sum(pt.autosave is not None for pt in seq)} an autosave. "

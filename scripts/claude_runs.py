@@ -14,6 +14,11 @@ A run can resume the session of an earlier one (`claude -p --resume`), so
 the messages a player sends during one turn are one conversation: the bot
 keeps that turn's session id with remember_turn_session and asks for it
 with turn_session.
+
+A run started for a turn (`turn`, its key) leaves a row in the run log
+when it is over (turn_logger.log_run): its start and end, which
+scripts/turn_times.py holds against the turn's play time to tell Claude's
+working time from the time it waited for the player's next message.
 """
 
 from __future__ import annotations
@@ -30,8 +35,10 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
+import turn_logger  # scripts/turn_logger.py, next to this script
 from players import Player
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -424,9 +431,18 @@ def tool_result_text(content) -> str:
 
 
 def run_claude(
-    prompt: str, claude: str, report: Report, send_file: SendFile | None = None, resume: str | None = None
+    prompt: str,
+    claude: str,
+    report: Report,
+    send_file: SendFile | None = None,
+    resume: str | None = None,
+    turn: tuple[int, str, str] | None = None,
 ) -> Outcome:
     """Run headless Claude Code in the repo root, reporting each step; return the Slack reply and the session.
+
+    `turn` is the key of the turn the run is for: the run log gets a row
+    for it once Claude Code has exited, however the run went, unless the
+    session to resume was gone and nothing ran.
 
     `resume` is the session of an earlier run to carry on with: the prompt
     is its next message, and Claude still has everything said and read
@@ -450,7 +466,7 @@ def run_claude(
     if resume:
         cmd += ["--resume", resume]
     env = {k: v for k, v in os.environ.items() if k not in PARENT_SESSION_VARS}
-    started = time.monotonic()
+    started, began = time.monotonic(), datetime.now()
     proc = subprocess.Popen(
         cmd, cwd=REPO_ROOT, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -502,14 +518,20 @@ def run_claude(
     elapsed = time.monotonic() - started
     log.info("claude exited %s after %s", proc.returncode, minutes(elapsed))
 
+    # Claude Code answers an unknown session id with an error result and no other event.
+    lost = bool(resume) and session is None and not timed_out.is_set()
+    if turn is not None and not lost:
+        try:
+            turn_logger.log_run(turn, began, datetime.now(), result.get("session_id") or session)
+        except OSError:
+            log.exception("could not log the run for turn %s", turn)
     if timed_out.is_set():
         return Outcome(
             f"Gave up after {minutes(TURN_TIMEOUT_S)} and stopped Claude Code. The turn "
             "may be half played; someone should look at the game before the next run.",
             session,
         )
-    if resume and session is None:
-        # Claude Code answers an unknown session id with an error result and no other event.
+    if lost:
         raise SessionLost(resume)
     if not result:
         tail = ("".join(stderr).strip() or "(no output)")[-1500:]
@@ -553,12 +575,19 @@ def log_step(kind: str, text: str) -> None:
 
 
 def run_with_progress(
-    client, channel: str, thread_ts: str | None, prompt: str, claude: str, resume: str | None = None
+    client,
+    channel: str,
+    thread_ts: str | None,
+    prompt: str,
+    claude: str,
+    resume: str | None = None,
+    turn: tuple[int, str, str] | None = None,
 ) -> str | None:
     """Run Claude with a live progress message in a conversation, then post its reply there.
 
     `resume` is the session to carry on with; SessionLost when it is gone,
-    which the progress message then says. Returns the session the run was in.
+    which the progress message then says. `turn` is the key of the turn the
+    run is for, for the run log. Returns the session the run was in.
     """
     status = client.chat_postMessage(channel=channel, thread_ts=thread_ts, text="On it.")
     progress = Progress(client, status["channel"], status["ts"])
@@ -568,6 +597,7 @@ def run_with_progress(
             prompt, claude, progress.add,
             send_file=lambda path, caption: upload_screenshot(client, status["channel"], thread_ts, path, caption),
             resume=resume,
+            turn=turn,
         )
         state = "Finished"
     except SessionLost:
@@ -579,14 +609,24 @@ def run_with_progress(
     return outcome.session
 
 
-def play_absent_turn(client, claude: str, dm: str | None, name: str, prompt: str, intro: str, blocks: list | None = None) -> None:
+def play_absent_turn(
+    client,
+    claude: str,
+    dm: str | None,
+    name: str,
+    prompt: str,
+    intro: str,
+    blocks: list | None = None,
+    turn: tuple[int, str, str] | None = None,
+) -> None:
     """Have Claude play the turn of a player who isn't here, from a fixed prompt.
 
     `intro` (with `blocks`, if any), the run's progress and Claude's reply go
     to the player's DM; for a player with no DM the reply goes to the log.
+    `turn` is the turn's key, for the run log.
     """
     if dm:
         client.chat_postMessage(channel=dm, text=intro, **({"blocks": blocks} if blocks else {}))
-        run_with_progress(client, dm, None, prompt, claude)
+        run_with_progress(client, dm, None, prompt, claude, turn=turn)
     else:
-        log.info("reply for %s (not on Slack):\n%s", name, run_claude(prompt, claude, log_step).reply)
+        log.info("reply for %s (not on Slack):\n%s", name, run_claude(prompt, claude, log_step, turn=turn).reply)

@@ -255,7 +255,7 @@ def play(client, claude: str, rec: TurnRecord, vote_ts: str | None) -> None:
         {"type": "context", "elements": [{"type": "mrkdwn", "text": "Back before the day is over? Then I'll leave your next turns to you."}]},
         {"type": "actions", "elements": [back]},
     ]
-    claude_runs.play_absent_turn(client, claude, open_dm(client, owner), name, prompt, intro, blocks)
+    claude_runs.play_absent_turn(client, claude, open_dm(client, owner), name, prompt, intro, blocks, turn=rec.key)
     turn_announcer.announce(client)
     after = whose_turn()
     if after is not None and after[0].key != rec.key:

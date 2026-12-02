@@ -114,6 +114,7 @@ class Bot:
         self.replies: list[tuple[str, dict]] = []
         self.runs: list[tuple[str | None, str]] = []  # (conversation, prompt) of each Claude run
         self.resumed: list[str | None] = []  # the session each run was to resume
+        self.run_turns: list[tuple | None] = []  # the turn each run was for, for the run log
         self.sessions: list[str | None] = []  # the session of each run to come; "S1", "S2"... once used up
         self.lost: set[str] = set()  # sessions Claude Code no longer has
         self.turns: list[tuple[TurnRecord, float]] = []
@@ -124,7 +125,9 @@ class Bot:
         monkeypatch.setattr(
             claude_runs,
             "run_claude",
-            lambda prompt, claude, report: self.runs.append((None, prompt)) or claude_runs.Outcome("", None),
+            lambda prompt, claude, report, turn=None: (
+                self.runs.append((None, prompt)) or self.run_turns.append(turn) or claude_runs.Outcome("", None)
+            ),
         )
         monkeypatch.setattr(claude_runs, "TURN_SESSION_PATH", tmp_path / "turn_session.json")
         monkeypatch.setattr(turn_announcer, "announce", lambda client: None)
@@ -137,12 +140,13 @@ class Bot:
         """What whose_turn answers, in order; the last answer repeats."""
         self.turns = list(turns)
 
-    def _run(self, client, channel, thread_ts, prompt, claude, resume=None):
+    def _run(self, client, channel, thread_ts, prompt, claude, resume=None, turn=None):
         """claude_runs.run_with_progress: a resumed run stays in its session, a new one gets the next."""
         self.resumed.append(resume)
         if resume in self.lost:
             raise claude_runs.SessionLost(resume)
         self.runs.append((channel, prompt))
+        self.run_turns.append(turn)
         if resume:
             return resume
         new = sum(r is None for r in self.resumed)
@@ -267,6 +271,7 @@ def test_admin_on_their_own_turn_is_an_own_turn(bot):
     bot.on((turn("John", leader="LEADER_LIME_THULE_DAVE"), HALF_HOUR))
     bot.dm(JOHN, "finish the hunter's house")
     assert bot.runs and "finish the hunter's house" in bot.runs[0][1]
+    assert bot.run_turns == [(10, "LEADER_LIME_THULE_DAVE", "John")]  # the run log gets the turn it was for
     assert not bot.replies  # nothing is posted before the run
 
 
@@ -348,6 +353,7 @@ def test_admin_click_before_the_limit_plays_the_turn(bot):
     conversation, prompt = bot.runs[0]
     assert conversation == f"D{AIDAN}"
     assert "by John, the game's admin" in prompt and slack_bot.ADMIN_NOTE in prompt
+    assert bot.run_turns == [rec.key]  # Aidan's turn, not the admin's
     assert "timer ran out" not in prompt and "take Aidan's turn" not in prompt
     assert any("John, the game's admin, asked me" in text for channel, text in bot.client.posts if channel == f"D{AIDAN}")
     assert "as you, the admin, asked" in bot.replies[0][0]

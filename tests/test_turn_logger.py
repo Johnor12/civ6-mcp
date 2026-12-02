@@ -33,6 +33,21 @@ def _at(day: int, hour: int, minute: int = 0) -> datetime:
     return MONDAY + timedelta(days=day, hours=hour, minutes=minute)
 
 
+def test_the_run_log_keeps_each_claude_run(tmp_path, caplog):
+    log = tmp_path / "turn_log.jsonl"
+    assert turn_logger.read_runs(log) == []  # no file yet
+    aidan = (10, "LEADER_NZINGA_MBANDE", "Aidan")
+    turn_logger.log_run(aidan, _at(27, 10, 1), _at(27, 10, 3), "S1", path=log)
+    turn_logger.log_run(aidan, _at(27, 10, 20), _at(27, 10, 26), None, path=log)
+    assert turn_logger.run_log_path(log) == tmp_path / "run_log.jsonl"  # beside the turn log
+    with open(turn_logger.run_log_path(log), "a", encoding="utf-8") as f:
+        f.write("not json\n")
+    first, second = turn_logger.read_runs(log)
+    assert (first.start, first.end, first.key, first.session) == (_at(27, 10, 1), _at(27, 10, 3), aidan, "S1")
+    assert (second.start, second.end, second.session) == (_at(27, 10, 20), _at(27, 10, 26), None)
+    assert "skipping a bad row" in caplog.text
+
+
 def _save_file(folder: Path, name: str, at: datetime) -> Path:
     """An (empty) save file last modified at `at`."""
     folder.mkdir(parents=True, exist_ok=True)

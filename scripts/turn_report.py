@@ -37,8 +37,11 @@ start to its end, plus its play time outside the workday. A turn with no
 workday time, begun and finished outside it, counts as a turn but not in
 the average turn time or as the fastest. Play time runs from Start Turn to
 the turn's end at any hour, over the turns that have one (the taken log
-began on 4 Nov 2026), and leaves out the turns Claude took, which are
-counted on their own.
+began on 4 Nov 2026), and leaves out the turns Claude took as stand-in,
+which are counted on their own. A hybrid turn (turn_times.is_hybrid: its
+player took it through Claude over Slack, message by message) counts as
+the player's, with its whole play time, and is counted and split into
+Claude's part and the player's besides.
 
 Nothing but the data file is written; the turn log is the history. A
 workday on which the process is not up at POST_AT gets no report.
@@ -137,12 +140,16 @@ def _workdays(first: date, last: date) -> list[date]:
 
 def _summary(scope: str, done: Done) -> dict:
     """One scope's figures: its turns, turn time (mean and median over the turns with workday time),
-    play time (the turns their player took) and the turns Claude took."""
+    play time (the turns their player took, the hybrid ones included), the turns Claude took as
+    stand-in, and the hybrid turns with their play time and Claude's part of it, both summed."""
     own = turn_times.own_takes(done)
     claude = turn_times.claude_takes(done)
+    hybrid = turn_times.hybrid_takes(done)
     mean, median = turn_times.mean_minutes(done), turn_times.median_minutes(done)
     play, total = turn_times.mean_take_minutes(own), turn_times.total_take_minutes(own)
     claude_play = turn_times.mean_take_minutes(claude)
+    hybrid_play = turn_times.total_take_minutes(hybrid)
+    hybrid_claude = sum(turn_times.claude_minutes(pt, end) for pt, end in hybrid) if hybrid else None
     return {
         "scope": scope,
         "turns": len(done),
@@ -155,6 +162,10 @@ def _summary(scope: str, done: Done) -> dict:
         "claude_turns": len(claude),
         "claude_players": ", ".join(dict.fromkeys(pt.player for pt, _ in claude)),
         "claude_mean_play_s": _s(claude_play), "claude_mean_play": _t(claude_play),
+        "hybrid_turns": len(hybrid),
+        "hybrid_players": ", ".join(dict.fromkeys(pt.player for pt, _ in hybrid)),
+        "hybrid_play_s": _s(hybrid_play), "hybrid_play": _t(hybrid_play),
+        "hybrid_claude_s": _s(hybrid_claude), "hybrid_claude": _t(hybrid_claude),
     }
 
 
@@ -191,6 +202,9 @@ def _players(scope: str, done: Done, seats: dict[str, int]) -> list[dict]:
     claude: dict[str, int] = {}
     for pt, _ in turn_times.claude_takes(done):
         claude[pt.player] = claude.get(pt.player, 0) + 1
+    hybrid: dict[str, int] = {}
+    for pt, _ in turn_times.hybrid_takes(done):
+        hybrid[pt.player] = hybrid.get(pt.player, 0) + 1
     rows = []
     for player, seat in sorted(seats.items(), key=lambda kv: kv[1]):
         a = averages.get(player)
@@ -204,6 +218,7 @@ def _players(scope: str, done: Done, seats: dict[str, int]) -> list[dict]:
             "play_turns": a.taken if a else 0,
             "mean_play_s": _s(a.take_mean_minutes) if a else None, "mean_play": _t(a.take_mean_minutes) if a else None,
             "claude_turns": claude.get(player, 0),
+            "hybrid_turns": hybrid.get(player, 0),
         })
     return rows
 
@@ -267,6 +282,10 @@ def report_data(
     - players: a row per scope and player (_players).
     - player_days: a row per day and player with a turn that day.
     - turns: the reported day's turns, each with its start, Start Turn and end.
+      One Claude took has Claude's part of the play time and the player's
+      (claude_s, player_s; None when the run log has no run of it), whether
+      that makes it hybrid, and the stretches Claude worked in (claude_spans:
+      "start/end" pairs of ISO local times, separated by spaces).
     """
     now = now or datetime.now()
     today = today or now.date()
@@ -301,6 +320,7 @@ def report_data(
             "mean_turn_s": _s(turn_times.mean_minutes(turns)),
             "mean_play_s": _s(turn_times.mean_take_minutes(own)),
             "claude_turns": len(turn_times.claude_takes(turns)),
+            "hybrid_turns": len(turn_times.hybrid_takes(turns)),
         })
         for a in sorted(turn_times.player_averages(turns), key=lambda a: a.seat):
             player_days.append({
@@ -341,6 +361,13 @@ def report_data(
                 "turn_s": _s(turn_times.overall_minutes(pt, end)),
                 "play_s": _s(turn_times.take_minutes(pt, end)),
                 "claude": pt.claude,
+                "hybrid": turn_times.is_hybrid(pt, end),
+                "claude_s": _s(turn_times.claude_minutes(pt, end)),
+                "player_s": _s(turn_times.player_minutes(pt, end)),
+                "claude_spans": " ".join(
+                    f"{a.isoformat(timespec='seconds')}/{b.isoformat(timespec='seconds')}"
+                    for a, b in turn_times.claude_spans(pt, end)
+                ),
             }
             for pt, end in yesterday
         ],
