@@ -94,3 +94,11 @@
 {"at": "2026-12-02T10:19:35-05:00", "turn": 64, "leader": "LEADER_NZINGA_MBANDE", "player": "Aidan", "event": "resumed", "by": "player"}
 {"at": "2026-12-02T10:30:56-05:00", "turn": 64, "leader": "LEADER_VICTORIA", "player": "Jake DuRegger", "event": "returned", "by": "player"}
 {"at": "2026-12-02T10:30:57-05:00", "turn": 64, "leader": "LEADER_VICTORIA", "player": "Jake DuRegger", "event": "resumed", "by": "player"}
+{"at": "2026-12-03T11:08:23-05:00", "turn": 65, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "player"}
+{"at": "2026-12-03T11:08:24-05:00", "turn": 65, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
+{"at": "2026-12-03T14:19:54-05:00", "turn": 66, "leader": "LEADER_GITARJA", "player": "Heldi", "event": "returned", "by": "player"}
+{"at": "2026-12-03T14:19:59-05:00", "turn": 66, "leader": "LEADER_GITARJA", "player": "Heldi", "event": "resumed", "by": "player"}
+{"at": "2026-12-04T09:14:01-05:00", "turn": 67, "leader": "LEADER_GENGHIS_KHAN", "player": "Randy", "event": "returned", "by": "player"}
+{"at": "2026-12-04T09:14:03-05:00", "turn": 67, "leader": "LEADER_GENGHIS_KHAN", "player": "Randy", "event": "resumed", "by": "player"}
+{"at": "2026-12-04T09:23:38-05:00", "turn": 67, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "returned", "by": "player"}
+{"at": "2026-12-04T09:23:40-05:00", "turn": 67, "leader": "LEADER_AMANITORE", "player": "Hunter", "event": "resumed", "by": "player"}
