@@ -162,6 +162,16 @@ class TestRecentTurns:
         assert _check(slack, _at(0, 11, 1))
         assert slack.posts[-1] == f"<@{AARON}> it's your turn (today's turns: 4). Since my last post: John 10m 00s."
 
+    def test_an_eliminated_player_is_not_listed(self, slack):
+        # Heldi was eliminated after her turn 2: on turn 3 the game goes from Cameron straight to Randy.
+        _turn(_at(0, 9), player="Heldi", turn=2, leader="LEADER_GITARJA")
+        _turn(_at(0, 10), player="Cameron", leader="LEADER_JULIUS_CAESAR")
+        assert _check(slack, _at(0, 10, 1))  # the bot's post
+        _turn(_at(0, 10, 30))  # Randy
+        assert _check(slack, _at(0, 10, 31))
+        # Today's turns: Heldi's turn 2, the eight seats from Randy's turn 2 to Mike's turn 3, Cameron's.
+        assert slack.posts[-1] == f"<@{RANDY}> it's your turn (today's turns: 10). Since my last post: Cameron 30m 00s."
+
     def test_the_list_gives_each_turns_play_time(self, slack):
         _turn(_at(0, 10), player="Heldi", leader="LEADER_GITARJA")
         assert _check(slack, _at(0, 10, 1))

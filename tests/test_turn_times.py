@@ -193,6 +193,50 @@ def test_players_without_evidence_are_spaced_evenly(game):
     assert (bob.earliest, bob.latest) == (at(10), at(10, 27, 30))
 
 
+def test_an_eliminated_seat_gets_no_more_turns(game):
+    for i, (turn, leader) in enumerate([(1, "LEADER_A"), (1, "LEADER_B"), (1, "LEADER_C"), (1, "LEADER_D"),
+                                        (2, "LEADER_A"), (2, "LEADER_B"), (2, "LEADER_D"),  # Cy is out
+                                        (3, "LEADER_A"), (3, "LEADER_B")]):
+        game.row(at(10, 10 * i), turn, leader, poll_s=0)
+    seq, _ = game.compute()
+    assert [(pt.turn, pt.player) for pt in seq] == [
+        (1, "Ann"), (1, "Bob"), (1, "Cy"), (1, "Di"), (2, "Ann"), (2, "Bob"), (2, "Di"), (3, "Ann"), (3, "Bob"),
+    ]
+    ends = {(pt.turn, pt.player): end for pt, end in turn_times.finished(seq)}
+    assert ends[(2, "Bob")] == at(11)  # Bob's turn ran until Di's began, none of it Cy's
+
+
+def test_a_seat_with_a_row_after_its_gap_is_not_out(game):
+    # Cy's turn 1 left no row (the logger down while the game was relaunched), but Cy plays turn 2.
+    for i, (turn, leader) in enumerate([(1, "LEADER_A"), (1, "LEADER_B"), (1, "LEADER_D"),
+                                        (2, "LEADER_A"), (2, "LEADER_B"), (2, "LEADER_C")]):
+        game.row(at(10, 10 * i), turn, leader, poll_s=0)
+    seq, _ = game.compute()
+    assert [(pt.turn, pt.player) for pt in seq] == [
+        (1, "Ann"), (1, "Bob"), (1, "Cy"), (1, "Di"), (2, "Ann"), (2, "Bob"), (2, "Cy"),
+    ]
+    assert seq[2].basis == "interpolated"
+
+
+def test_a_gap_between_polled_rows_is_no_elimination(game):
+    game.row(at(10), 1, "LEADER_A")
+    game.row(at(10, 30), 1, "LEADER_D")  # Bob and Cy finished between polls
+    game.row(at(10, 40), 2, "LEADER_A")
+    seq, _ = game.compute()
+    assert [pt.player for pt in seq] == ["Ann", "B", "C", "Di", "Ann"]
+
+
+def test_autosave_pins_the_first_seat_still_in_the_game(game):
+    for i, (turn, leader) in enumerate([(1, "LEADER_A"), (1, "LEADER_B"), (1, "LEADER_C"), (1, "LEADER_D")]):
+        game.row(at(10, 10 * i), turn, leader, poll_s=0)
+    game.autosave(at(10, 39, 58))  # Ann is out, so the game turn opens with Bob
+    game.row(at(10, 40), 2, "LEADER_B", poll_s=0)
+    seq, skipped = game.compute()
+    bob = seq[-1]
+    assert [(pt.turn, pt.player) for pt in seq[-2:]] == [(1, "Di"), (2, "Bob")]
+    assert (bob.basis, bob.start) == ("autosave", at(10, 39, 58)) and skipped == []
+
+
 def test_mcp_and_midturn_saves_count_like_any_other(game):
     game.row(at(10), 1, "LEADER_A")
     game.row(at(10, 20), 1, "LEADER_C")

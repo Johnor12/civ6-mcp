@@ -24,6 +24,10 @@ autosave at the start of each game turn says exactly when the first seat's
 turn began. Each turn's start is placed in the middle of the window those
 facts leave, and players with no evidence of their own are spaced evenly
 between their neighbours, which averages the time over the turns taken.
+An eliminated player is not filled in: once the exact rows have gone past
+a seat's place with no row of its own and it has none after, the game has
+stopped giving it turns (eliminated_seats), and the seat order leaves it
+out from then on.
 
 Beside each turn's workday time, its play time: from when it was taken
 (turn_logger's taken log: the player pressed Start Turn, or Claude took the
@@ -192,7 +196,8 @@ def player_turns(
 
     Each takes the logger's interval from its first row, or from `poll_at`
     when that row predates poll_s. Rows that go backwards (a reload of an
-    earlier save) are skipped with a warning.
+    earlier save) are skipped with a warning. A seat the game no longer
+    gives turns to (eliminated_seats) has no player-turns from then on.
     """
     seat_of = {leader: i for i, (leader, _) in enumerate(SEATS)}
     names: dict[str, str] = {}
@@ -201,24 +206,36 @@ def player_turns(
             raise ValueError(f"{r.leader} is not in SEATS; add it, with the name the game gives its saves")
         names.setdefault(r.leader, r.player)
 
+    kept: list[turn_logger.TurnRecord] = []
+    for r in records:
+        if kept and (r.turn, seat_of[r.leader]) < (kept[-1].turn, seat_of[kept[-1].leader]):
+            log.warning(
+                "%s: turn %d %s comes after turn %d %s in the log; skipped",
+                r.at.strftime("%d %b %H:%M"), r.turn, r.leader, kept[-1].turn, kept[-1].leader,
+            )
+            continue
+        kept.append(r)
+    out = eliminated_seats(kept, seat_of)
+
     def new(turn: int, seat: int) -> PlayerTurn:
         leader = SEATS[seat][0]
         return PlayerTurn(turn, seat, leader, names.get(leader) or leader_display(leader))
 
+    def following(turn: int, seat: int) -> tuple[int, int]:
+        """The player-turn after (turn, seat), passing over the seats that are out by then."""
+        while True:
+            seat = (seat + 1) % len(SEATS)
+            turn += seat == 0
+            if turn < out.get(seat, turn + 1):
+                return turn, seat
+
     seq: list[PlayerTurn] = []
-    cur = new(records[0].turn, seat_of[records[0].leader])
-    for r in records:
+    cur = new(kept[0].turn, seat_of[kept[0].leader])
+    for r in kept:
         key = (r.turn, seat_of[r.leader])
-        if key < (cur.turn, cur.seat):
-            log.warning(
-                "%s: turn %d %s comes after turn %d %s in the log; skipped",
-                r.at.strftime("%d %b %H:%M"), r.turn, r.leader, cur.turn, cur.leader,
-            )
-            continue
         while (cur.turn, cur.seat) != key:
             seq.append(cur)
-            seat = (cur.seat + 1) % len(SEATS)
-            cur = new(cur.turn + (seat == 0), seat)
+            cur = new(*following(cur.turn, cur.seat))
         if not cur.rows:
             cur.poll_s = r.poll_s if r.poll_s is not None else poll_at(r.at)
         cur.rows.append(r.at)
@@ -226,6 +243,29 @@ def player_turns(
             cur.ended = r.ended
     seq.append(cur)
     return seq
+
+
+def eliminated_seats(records: list[turn_logger.TurnRecord], seat_of: dict[str, int]) -> dict[int, int]:
+    """The seats the game has stopped giving turns to (an eliminated player), each with the first turn it missed.
+
+    The game skips an eliminated player: no turn-change screen, no turn
+    line, so no row. A seat is out from the turn after its last row when the
+    log has gone past its place on that turn with exact rows (poll_s 0, the
+    bridge mod's turn lines) on both sides of the place: the logger also
+    polls, so a turn that was played does not slip between two of those.
+    Only the seat's absence after its last row counts, so a seat that has a
+    row again is not out. `records` go forward in seat order (player_turns
+    drops the rows that do not).
+    """
+    keys = [(r.turn, seat_of[r.leader]) for r in records]
+    last = {seat: k for k, (_, seat) in enumerate(keys)}
+    out: dict[int, int] = {}
+    for seat, k in last.items():
+        place = (keys[k][0] + 1, seat)
+        j = next((j for j in range(k + 1, len(keys)) if keys[j] > place), None)
+        if j is not None and records[j - 1].poll_s == 0 and records[j].poll_s == 0:
+            out[seat] = place[0]
+    return out
 
 
 def _rows_before(seq: list[PlayerTurn], k: int) -> datetime | None:
@@ -281,9 +321,9 @@ def attach_saves(seq: list[PlayerTurn], saves_dir: Path | None) -> list[str]:
 
 
 def _autosave_turn(seq: list[PlayerTurn], at: datetime) -> int | None:
-    """The first-seat player-turn that an autosave written at `at` opened, if any."""
+    """The player-turn that opened a game turn (the first seat still in it) and an autosave written at `at` opened, if any."""
     for k, pt in enumerate(seq):
-        if pt.seat != 0:
+        if pt.seat != 0 if k == 0 else seq[k - 1].turn == pt.turn:
             continue
         before = [t for p in seq[:k] for t in p.evidence]
         after = [t for p in seq[k:] for t in p.evidence]
