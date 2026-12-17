@@ -48,12 +48,16 @@ def _hs_line(
     controls=True,
     paused=True,
     pw=False,
+    queue_off=None,
+    diplomacy=False,
 ):
+    """The status line; without queue_off, the eleven-field line from before 2026-12-17."""
     b = lambda v: "true" if v else "false"  # noqa: E731
-    return (
+    line = (
         f"HS|{turn}|{slot}|{leader}|{name}|{b(active)}|{b(hotseat)}|{b(anymp)}|"
         f"{b(pc_visible)}|{b(controls)}|{b(paused)}|{b(pw)}"
     )
+    return line if queue_off is None else f"{line}|{b(queue_off)}|{b(diplomacy)}"
 
 
 class TestParsing:
@@ -116,6 +120,74 @@ class TestWhoseTurn:
 
         monkeypatch.setattr(hotseat.BridgeConnection, "connect", refuse)
         assert _run(hotseat.whose_turn()) is None
+
+
+class TestUndrawnTurnScreen:
+    """A popup queue left off by a diplomacy screen: the turn-change screen is up for Lua, not on the monitor."""
+
+    def _status(self, **kw):
+        conn = _FakeBridge()
+        conn.replies.append(("HS|", [_hs_line(**kw)]))
+        return _run(hotseat.ingame_status(conn))
+
+    def test_status_lua_asks_for_the_queue_and_appends_it_last(self):
+        lua = hotseat._INGAME_STATUS_LUA
+        assert "UIManager:IsPopupQueueDisabled()" in lua
+        # Appended after the password field: readers of the first eleven fields are untouched.
+        assert lua.index("tostring(pw ~= nil and pw ~= '')") < lua.index("tostring(okq and qoff == true)")
+
+    def test_the_old_line_still_parses(self):
+        st = self._status()
+        assert st.turn_controls_visible and not st.popup_queue_disabled and not st.turn_screen_undrawn
+        assert "is showing" in st.describe() and "NOT DRAWN" not in st.describe()
+
+    def test_queue_off_under_the_turn_change_screen_is_reported(self):
+        st = self._status(queue_off=True)
+        assert st.turn_controls_visible and st.popup_queue_disabled and st.turn_screen_undrawn
+        text = st.describe()
+        assert "NOT DRAWN" in text and "PLEASE WAIT" in text and "Enter" in text
+        assert "is showing." not in text  # it must not also claim the screen is showing
+
+    def test_queue_on_is_the_normal_screen(self):
+        st = self._status(queue_off=False)
+        assert not st.turn_screen_undrawn and "is showing" in st.describe()
+
+    def test_an_open_diplomacy_screen_is_why_the_queue_is_off(self):
+        st = self._status(pc_visible=False, controls=False, paused=False, queue_off=True, diplomacy=True)
+        assert st.popup_queue_disabled and st.diplomacy_visible and not st.turn_screen_undrawn
+        assert "popup queue" not in st.describe()
+
+    def test_queue_off_mid_turn_with_no_diplomacy_screen_is_reported_too(self):
+        st = self._status(pc_visible=False, controls=False, paused=False, queue_off=True)
+        assert not st.turn_screen_undrawn
+        assert "popup queue is disabled" in st.describe() and "dismiss_popup" in st.describe()
+
+    def test_whose_turn_still_names_the_player_of_an_undrawn_screen(self):
+        conn = _FakeBridge()
+        conn.replies.append(("HS|", [_hs_line(queue_off=True)]))
+        st = _run(hotseat.whose_turn(conn))
+        assert st is not None and st.leader == "LEADER_POUNDMAKER" and st.turn_screen_undrawn
+
+    def test_reopen_popup_queue_reports_the_outcome(self):
+        conn = _FakeBridge()
+        conn.replies.append(("PQ|", ["PQ|true|false|scene"]))
+        assert _run(hotseat.reopen_popup_queue(conn)) is True
+        ((context, code),) = conn.sent
+        assert context == CONTEXT_INGAME
+        assert "LuaEvents.DiploScene_SceneClosed()" in code and "UIManager:DisablePopupQueue(false)" in code
+        conn.replies[0] = ("PQ|", ["PQ|true|true|"])  # a diplomacy screen is showing: left alone
+        assert _run(hotseat.reopen_popup_queue(conn)) is False
+        conn.replies[0] = ("PQ|", ["PQ|false|false|"])
+        assert _run(hotseat.reopen_popup_queue(conn)) is True
+        conn.replies[0] = ("PQ|", [])
+        assert _run(hotseat.reopen_popup_queue(conn)) is None
+
+    def test_reopen_popup_queue_never_raises(self):
+        class _Dead(_FakeBridge):
+            async def execute_in_context(self, context, code, timeout=None):
+                raise ConnectionError("no reply from the game")
+
+        assert _run(hotseat.reopen_popup_queue(_Dead())) is None
 
 
 class TestAcceptTurn:
@@ -288,12 +360,17 @@ class TestStandinLine:
             calls.append("accept")
             return st
 
+        async def reopen(conn):
+            calls.append("reopen")
+            return True
+
         async def briefing(s):
             return "BRIEFING"
 
         monkeypatch.setattr(server._hotseat, "status", status)
         monkeypatch.setattr(server._hotseat, "mark_standin", mark)
         monkeypatch.setattr(server._hotseat, "accept_turn", accept)
+        monkeypatch.setattr(server._hotseat, "reopen_popup_queue", reopen)
         monkeypatch.setattr(server._standin, "load_config", lambda: None)
         monkeypatch.setattr(server._standin, "save_config", lambda cfg: None)
         monkeypatch.setattr(server, "_turn_briefing", briefing)
@@ -312,6 +389,15 @@ class TestStandinLine:
         st.player_change_visible = False  # the player had pressed Start Turn already
         calls, _ = self._begin(monkeypatch, st)
         assert calls == ["mark"]
+
+    def test_begin_standin_turn_repairs_an_undrawn_turn_change_screen_first(self, monkeypatch):
+        st = hotseat.HotseatStatus(
+            screen="ingame", turn=63, local_player=2, leader="LEADER_POUNDMAKER", player_name="Ray",
+            turn_active=True, is_hotseat=True, player_change_visible=True, turn_controls_visible=True,
+            popup_queue_disabled=True,
+        )
+        calls, text = self._begin(monkeypatch, st)
+        assert calls == ["mark", "reopen", "accept"] and "Stand-in armed" in text
 
     def test_a_failed_mark_does_not_stop_the_stand_in(self, monkeypatch):
         st = hotseat.HotseatStatus(

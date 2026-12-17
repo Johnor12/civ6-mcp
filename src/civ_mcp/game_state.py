@@ -680,6 +680,52 @@ class GameState:
     RESPONSE_SETTLE_S = 0.5
     RESPONSE_SETTLE_ROUNDS = 8  # ~4 s for the reply statement to arrive
 
+    # The diplomacy screen opens and closes one frame or more after the Lua
+    # that touched the session returned. Seen live: it was up within 0.5 s.
+    DIPLO_UI_SETTLE_S = 0.4
+    DIPLO_UI_ROUNDS = 3
+
+    async def restore_diplo_ui(
+        self, rounds: int | None = None, settle: float | None = None
+    ) -> lq.DiploUi | None:
+        """Leave the UI as the game's own diplomacy Close() does. Never raises.
+
+        For after every tool that opens or closes a diplomacy session: the
+        screen such a session raises is closed by its own code, the leader
+        scene goes with it and the popup queue is on again, so the next
+        player's turn-change screen is drawn (lq.build_restore_diplo_ui).
+        A session that is still open keeps its screen.
+
+        The screen may not be up yet when the first look comes, so it looks
+        ``rounds`` times, ``settle`` seconds apart, until it has closed one;
+        only the last look may hide a screen that would not close itself.
+        Returns the last state seen, or None when the game gave none.
+        """
+        rounds = self.DIPLO_UI_ROUNDS if rounds is None else rounds
+        settle = self.DIPLO_UI_SETTLE_S if settle is None else settle
+        ui: lq.DiploUi | None = None
+        for attempt in range(1, rounds + 1):
+            if settle:
+                await asyncio.sleep(settle)
+            try:
+                lines = await self.conn.execute(
+                    lq.build_restore_diplo_ui(force=attempt == rounds)
+                )
+            except Exception:  # noqa: BLE001 - housekeeping must not fail the tool it follows
+                log.warning("could not check the diplomacy UI", exc_info=True)
+                break
+            seen = lq.parse_restore_diplo_ui(lines)
+            if seen is None:
+                break
+            ui = seen
+            if ui.did:
+                log.info("diplomacy UI restored (%s): %s", ", ".join(ui.did), ui)
+            if ui.open_sessions or (ui.did and ui.clean):
+                break
+        if ui is not None and not ui.open_sessions and not ui.clean:
+            log.warning("the diplomacy UI is still not clean: %s", ui)
+        return ui
+
     async def _session_open(self, other_player_id: int) -> bool:
         lines = await self.conn.execute(
             lq.build_check_diplomacy_session_state(other_player_id)
@@ -692,6 +738,7 @@ class GameState:
         )
         result = _action_result(lines)
         await asyncio.sleep(self.RESPONSE_SETTLE_S)
+        await self.restore_diplo_ui()
         return result if result.startswith("Error") else "SESSION_CLOSED"
 
     async def diplomacy_respond(self, other_player_id: int, response: str) -> str:
@@ -725,6 +772,7 @@ class GameState:
         for _ in range(self.RESPONSE_SETTLE_ROUNDS):
             await asyncio.sleep(self.RESPONSE_SETTLE_S)
             if not await self._session_open(other_player_id):
+                await self.restore_diplo_ui()
                 return f"OK:RESPONDED|{response}|SESSION_CLOSED"
             for s in await self.get_diplomacy_sessions():
                 if s.other_player_id == other_player_id:
@@ -769,6 +817,8 @@ class GameState:
             # War session left open for ~8s so the leader animation plays.
             # Background task will close session + dismiss DiplomacyActionView.
             asyncio.create_task(self._cleanup_war_diplomacy(other_player_id))
+        elif not result.startswith("Error"):
+            await self.restore_diplo_ui()
 
         return result
 
@@ -779,7 +829,7 @@ class GameState:
         OnDiplomacySessionClosed asynchronously so the view needs a frame
         to transition from CONVERSATION_MODE to OVERVIEW_MODE):
         1. CloseSession — view transitions to OVERVIEW_MODE
-        2. NaturalWonderPopup trick — forces Close() from OVERVIEW_MODE
+        2. restore_diplo_ui — the view runs its own Close() from there
         """
         await asyncio.sleep(8)
         try:
@@ -789,12 +839,10 @@ class GameState:
 
             # Let engine process OnDiplomacySessionClosed
             await asyncio.sleep(1)
-
-            # Phase 2: force-dismiss the OVERVIEW_MODE view
-            lua2 = lq.build_war_dismiss_view()
-            await self.conn.execute(lua2)
         except Exception as e:
             log.warning("War diplomacy cleanup failed: %s", e)
+        # Phase 2: the OVERVIEW_MODE view closes itself
+        await self.restore_diplo_ui()
 
     # ------------------------------------------------------------------
     # Trade deal methods (InGame context)
@@ -813,7 +861,10 @@ class GameState:
     async def respond_to_deal(self, other_player_id: int, accept: bool) -> str:
         lua = lq.build_respond_to_deal(other_player_id, accept)
         lines = await self.conn.execute(lua)
-        return _action_result(lines)
+        result = _action_result(lines)
+        if not result.startswith("Error"):
+            await self.restore_diplo_ui()
+        return result
 
     async def propose_trade(
         self,
@@ -824,20 +875,13 @@ class GameState:
         lua = lq.build_propose_trade(other_player_id, offer_items, request_items)
         lines = await self.conn.execute(lua)
         result = _action_result(lines)
-        # Dismiss diplomacy UI left open by the trade session.
-        # After CloseSession, the game transitions DiplomacyActionView to
-        # OVERVIEW_MODE (intel screen). Need a brief delay for the C++ UI
-        # state machine to settle, then dismiss it in a separate call.
-        await asyncio.sleep(0.3)
-        try:
-            await self.conn.execute(
-                'pcall(function() ContextPtr:LookUpControl("/InGame/DiplomacyActionView"):SetHide(true) end) '
-                "pcall(function() Events.HideLeaderScreen() end) "
-                "LuaEvents.DiplomacyActionView_ShowIngameUI() "
-                f'print("{lq.SENTINEL}")'
-            )
-        except Exception:
-            pass
+        # The session opens DiplomacyActionView a moment after that Lua has
+        # returned, and closing the session only moves it to its overview.
+        # It has to close itself: hidden from outside (what this did until
+        # 2026-12-17) it kept the popup queue off, and the next player's
+        # Start Turn screen was never drawn.
+        if not result.startswith("Error"):
+            await self.restore_diplo_ui()
         return result
 
     async def test_trade(
@@ -849,6 +893,7 @@ class GameState:
         lua = lq.build_test_trade(other_player_id, offer_items, request_items)
         lines = await self.conn.execute(lua)
         result = lq.parse_test_trade_response(lines)
+        await self.restore_diplo_ui()  # it opens and closes a session too
         return narrate_test_trade(result)
 
     async def propose_peace(self, other_player_id: int) -> str:
@@ -857,6 +902,7 @@ class GameState:
         result = _action_result(lines)
         if result.startswith("Error"):
             return result
+        await self.restore_diplo_ui()
         # War state is async — verify with a second round-trip
         verify_lines = await self.conn.execute(
             lq.build_check_war_state(other_player_id)
@@ -871,7 +917,10 @@ class GameState:
     async def form_alliance(self, other_player_id: int, alliance_type: str) -> str:
         lua = lq.build_form_alliance(other_player_id, alliance_type.upper())
         lines = await self.conn.execute(lua)
-        return _action_result(lines)
+        result = _action_result(lines)
+        if not result.startswith("Error"):
+            await self.restore_diplo_ui()
+        return result
 
     # ------------------------------------------------------------------
     # Policy methods (InGame context)
@@ -1336,8 +1385,12 @@ class GameState:
         built, ...) run their own Close() only from their own input handler,
         so they get what a person would give them: an ESC key press in the
         game window. A diplomacy screen is never closed this way; it has
-        its own tools.
+        its own tools. One that a finished session left behind (no session
+        open) is closed first, by its own code, and a popup queue left off
+        is turned on again (restore_diplo_ui): until then nothing queued
+        is drawn, the next player's turn-change screen included.
         """
+        await self.restore_diplo_ui(rounds=1, settle=0)
         lines = await self.conn.execute(_DISMISS_POPUP_LUA)
         dismissed = [l.split("|", 1)[1] for l in lines if l.startswith("DISMISSED|")]
         visible = [l.split("|", 1)[1] for l in lines if l.startswith("VISIBLE|")]

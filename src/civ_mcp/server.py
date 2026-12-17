@@ -122,9 +122,10 @@ async def hotseat_status(ctx: Context) -> str:
     """Where the game is and whose turn it is, plus the stand-in marker state.
 
     Safe to call anywhere: main menu, staging room, in a game. Reports the
-    local player, whether the turn-change screen is showing, and whether a
-    stand-in is armed. Call it first, and whenever a tool is refused by the
-    stand-in guard.
+    local player, whether the turn-change screen is showing (or is up but
+    NOT DRAWN, when a diplomacy screen left the popup queue disabled), and
+    whether a stand-in is armed. Call it first, and whenever a tool is
+    refused by the stand-in guard.
     """
     st = await _hotseat.status(_session(ctx).conn)
     text = st.describe()
@@ -218,6 +219,10 @@ async def begin_standin_turn(ctx: Context, leader: str, note: str = "") -> str:
         await _hotseat.mark_standin(s.conn)
     except Exception:  # the turn times lose a mark; the seat is still taken
         log.warning("could not mark the stand-in in Lua.log", exc_info=True)
+    if st.turn_screen_undrawn:
+        # A diplomacy screen left the popup queue off (see hotseat.HotseatStatus):
+        # turn it on before the seat is taken, or nothing queued is drawn all turn.
+        await _hotseat.reopen_popup_queue(s.conn)
     if st.player_change_visible:
         st = await _hotseat.accept_turn(s.conn)
 
@@ -1776,7 +1781,9 @@ async def dismiss_popup(ctx: Context) -> str:
     historic moments, natural wonder, wonder built) get an ESC key press
     in the game window, one per popup. The reply names anything that is
     still showing: only then does someone at the PC have to close it.
-    A diplomacy screen is left alone (respond_to_diplomacy).
+    A diplomacy screen with an encounter still open is left alone
+    (respond_to_diplomacy); one that a finished session left behind is
+    closed, and a popup queue it left disabled is turned on again.
     """
     gs = _game(ctx)
     return await _logged(ctx, "dismiss_popup", {}, gs.dismiss_popup)

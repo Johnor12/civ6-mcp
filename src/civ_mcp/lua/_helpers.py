@@ -40,9 +40,19 @@ def _bail_lua(lua_expr: str) -> str:
 
 
 def _lua_close_diplo_session() -> str:
-    """Lua snippet: close any open diplomacy session with ``target``, restore UI.
+    """Lua snippet: close any open diplomacy session with ``target``.
 
-    Expects ``me`` and ``target`` to be defined in scope.
+    Expects ``me`` and ``target`` to be defined in scope. It ends the
+    session and nothing else: the screens are the game's to close. The
+    diplomacy screen reacts to a session one frame or more after the Lua
+    that opened or closed it has returned, so it cannot be put away here;
+    GameState.restore_diplo_ui does that in a later bridge call
+    (lua.diplomacy.build_restore_diplo_ui).
+
+    This used to fire DiplomacyActionView_ShowIngameUI and HideLeaderScreen
+    as well. With the screen not open yet that was one show (and one
+    Input.PopContext) too many, and it did nothing for the screen that
+    opened afterwards.
     """
     return (
         "for r = 1, 5 do "
@@ -52,10 +62,41 @@ def _lua_close_diplo_session() -> str:
         "sid = DiplomacyManager.FindOpenSessionID(me, target) "
         "if not sid or sid < 0 then break end "
         "DiplomacyManager.CloseSession(sid) "
-        "end "
-        "LuaEvents.DiplomacyActionView_ShowIngameUI() "
-        "pcall(function() Events.HideLeaderScreen() end)"
+        "end"
     )
+
+
+# The diplomacy UI as the bridge's context can see it. LeaderScene.lua turns
+# the popup queue off (UIManager:DisablePopupQueue(true)) when the leader
+# scene opens and back on only when it hears LuaEvents.DiploScene_SceneClosed,
+# which DiplomacyActionView.lua fires from its own Close(). While the queue is
+# off no queued popup is drawn, the hotseat turn-change screen included.
+_LUA_DIPLO_UI_STATE = """\
+local function mcpShown(path)
+    local c = ContextPtr:LookUpControl(path)
+    return c ~= nil and not c:IsHidden()
+end
+local function mcpQueueOff()
+    local ok, off = pcall(function() return UIManager:IsPopupQueueDisabled() end)
+    return ok and off == true
+end"""
+
+# mcpReopenQueue(did): with no diplomacy screen showing, close the leader
+# scene the way the game does and make sure the popup queue is on again.
+# While a diplomacy screen is up the queue is off on purpose: left alone.
+# Appends what it did to the table ``did``. Needs _LUA_DIPLO_UI_STATE.
+_LUA_REOPEN_POPUP_QUEUE = """\
+local function mcpReopenQueue(did)
+    if mcpShown("/InGame/DiplomacyActionView") or mcpShown("/InGame/DiplomacyDealView") then return end
+    if mcpShown("/InGame/LeaderScene") or mcpQueueOff() then
+        pcall(function() LuaEvents.DiploScene_SceneClosed() end)
+        did[#did + 1] = "scene"
+    end
+    if mcpQueueOff() then
+        pcall(function() UIManager:DisablePopupQueue(false) end)
+        did[#did + 1] = "queue"
+    end
+end"""
 
 
 def _lua_get_unit(unit_index: int) -> str:

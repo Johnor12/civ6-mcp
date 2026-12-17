@@ -24,7 +24,7 @@ from civ_mcp.bridge import (
     BridgeConnection,
     hotseat_saves_dir,
 )
-from civ_mcp.lua._helpers import SENTINEL
+from civ_mcp.lua._helpers import _LUA_DIPLO_UI_STATE, _LUA_REOPEN_POPUP_QUEUE, SENTINEL
 
 log = logging.getLogger(__name__)
 
@@ -84,10 +84,25 @@ class HotseatStatus:
     turn_controls_visible: bool = False  # ... with its Save/Start Turn buttons
     paused: bool = False
     has_password: bool = False
+    popup_queue_disabled: bool = False  # UIManager:IsPopupQueueDisabled(): queued popups are not drawn
+    diplomacy_visible: bool = False  # a diplomacy screen is up, the one legitimate reason for that
 
     @property
     def leader_display(self) -> str:
         return self.leader.replace("LEADER_", "").replace("_", " ").title()
+
+    @property
+    def turn_screen_undrawn(self) -> bool:
+        """The turn-change screen is up as far as Lua can tell, but the game is not drawing it.
+
+        PlayerChange is a queued popup. The leader scene of a diplomacy
+        screen turns the popup queue off, and a screen closed from outside
+        its own Close() leaves it off (2026-12-17): the context and its
+        Save Game / Start Turn box report "not hidden" while the monitor
+        shows the map with PLEASE WAIT on the end-turn button, and nobody
+        can press Start Turn. reopen_popup_queue repairs it.
+        """
+        return self.player_change_visible and self.popup_queue_disabled and not self.diplomacy_visible
 
     def describe(self) -> str:
         if self.screen == "frontend":
@@ -105,10 +120,25 @@ class HotseatStatus:
             f" (slot {self.local_player}, player name '{self.player_name}'),"
             f" turn active={self.turn_active}."
         ]
-        if self.turn_controls_visible:
+        if self.turn_screen_undrawn:
+            parts.append(
+                "The PlayerChange screen (Save Game / Start Turn) is up but NOT DRAWN: the "
+                "popup queue is disabled with no diplomacy screen open, so the monitor shows "
+                "the map with PLEASE WAIT and nobody can press Start Turn. Do not let anyone "
+                "press Enter there (it ends the turn). begin_standin_turn and end_turn repair "
+                "this; for a player who plays their own turn, run "
+                "civ_mcp.hotseat.reopen_popup_queue."
+            )
+        elif self.turn_controls_visible:
             parts.append("The PlayerChange screen (Save Game / Start Turn) is showing.")
         elif self.player_change_visible:
             parts.append("The PlayerChange screen is in its 'please wait' state.")
+        if self.popup_queue_disabled and not self.diplomacy_visible and not self.turn_screen_undrawn:
+            parts.append(
+                "The popup queue is disabled with no diplomacy screen open: queued popups, "
+                "the next turn-change screen included, will not be drawn (dismiss_popup "
+                "repairs it)."
+            )
         if self.paused:
             parts.append("The game is paused.")
         if self.has_password:
@@ -130,6 +160,10 @@ _INGAME_STATUS_LUA = (
     "local name = pc and tostring(pc:GetPlayerName()) or '' "
     "name = string.gsub(name, '|', '/') "
     "local pw = pc and pc:GetHotseatPassword() or '' "
+    # Appended 2026-12-17 (fields 12 and 13); older readers take the first eleven.
+    "local okq, qoff = pcall(function() return UIManager:IsPopupQueueDisabled() end) "
+    'local dav = ContextPtr:LookUpControl("/InGame/DiplomacyActionView") '
+    'local ddv = ContextPtr:LookUpControl("/InGame/DiplomacyDealView") '
     'print("HS|" .. table.concat({ '
     "tostring(Game.GetCurrentGameTurn()), tostring(me), "
     "tostring(pc and pc:GetLeaderTypeName()), name, "
@@ -138,7 +172,9 @@ _INGAME_STATUS_LUA = (
     "tostring(pcx ~= nil and not pcx:IsHidden()), "
     "tostring(pcx ~= nil and not pcx:IsHidden() and pa ~= nil and not pa:IsHidden()), "
     "tostring(GameConfiguration.IsPaused()), "
-    "tostring(pw ~= nil and pw ~= '') "
+    "tostring(pw ~= nil and pw ~= ''), "
+    "tostring(okq and qoff == true), "
+    "tostring((dav ~= nil and not dav:IsHidden()) or (ddv ~= nil and not ddv:IsHidden())) "
     '}, "|")) '
     f'print("{SENTINEL}")'
 )
@@ -168,6 +204,8 @@ async def ingame_status(conn: BridgeConnection, timeout: float = 6.0) -> Hotseat
                 turn_controls_visible=_b(p[9]),
                 paused=_b(p[10]),
                 has_password=_b(p[11]),
+                popup_queue_disabled=len(p) > 12 and _b(p[12]),
+                diplomacy_visible=len(p) > 13 and _b(p[13]),
             )
     return HotseatStatus(screen="none")
 
@@ -399,6 +437,44 @@ _ACCEPT_TURN_LUA = (
     'print("ACCEPTED") '
     f'print("{SENTINEL}")'
 )
+
+
+# The repair for HotseatStatus.turn_screen_undrawn, verified live on
+# 2026-12-17 (LuaEvents.DiploScene_SceneClosed in the InGame context: the
+# leader scene hid, the queue came back on and the Start Turn screen was
+# drawn at once). It does nothing while a diplomacy screen is showing.
+_REOPEN_POPUP_QUEUE_LUA = (
+    f"{_LUA_DIPLO_UI_STATE}\n{_LUA_REOPEN_POPUP_QUEUE}\n"
+    "local did = {} "
+    "local was = mcpQueueOff() "
+    "mcpReopenQueue(did) "
+    'print("PQ|" .. tostring(was) .. "|" .. tostring(mcpQueueOff()) .. "|" .. table.concat(did, ",")) '
+    f'print("{SENTINEL}")'
+)
+
+
+async def reopen_popup_queue(conn: BridgeConnection) -> bool | None:
+    """Turn a popup queue that a diplomacy screen left off back on. UI only; safe to repeat.
+
+    True when the queue is on afterwards (it was, or it was repaired), False
+    when it is still off (a diplomacy screen is showing, which is left
+    alone, or the repair did not take), None when the game gave no answer.
+    Never raises.
+    """
+    try:
+        lines = await conn.execute_in_context(CONTEXT_INGAME, _REOPEN_POPUP_QUEUE_LUA, 8.0)
+    except Exception as e:  # noqa: BLE001 - a repair attempt must not fail its caller
+        log.warning("could not check the popup queue: %s", e)
+        return None
+    for line in lines:
+        if line.startswith("PQ|"):
+            p = line.split("|")
+            if len(p) < 4:
+                return None
+            if p[3]:
+                log.warning("popup queue repaired (%s): was off=%s, off now=%s", p[3], p[1], p[2])
+            return p[2] != "true"
+    return None
 
 
 async def accept_turn(conn: BridgeConnection) -> HotseatStatus:

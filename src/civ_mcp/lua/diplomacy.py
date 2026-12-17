@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
-from civ_mcp.lua._helpers import SENTINEL, _bail, _bail_lua, _lua_close_diplo_session
+from dataclasses import dataclass
+
+from civ_mcp.lua._helpers import (
+    _LUA_DIPLO_UI_STATE,
+    _LUA_REOPEN_POPUP_QUEUE,
+    SENTINEL,
+    _bail,
+    _bail_lua,
+    _lua_close_diplo_session,
+)
 from civ_mcp.lua.models import (
     AgendaInfo,
     CivInfo,
@@ -278,6 +287,7 @@ def build_diplomacy_respond(other_player_id: int, response: str) -> str:
     The C++ engine handles session lifecycle through its own callbacks.
     Caller must check session state in a SEPARATE call to allow the engine
     time to process the response (same-frame checks see stale state).
+    The diplomacy screen is not touched here: see build_restore_diplo_ui.
     """
     return f"""
 local me = Game.GetLocalPlayer()
@@ -285,8 +295,6 @@ local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
 if sid == nil or sid < 0 then {_bail("ERR:NO_SESSION")} end
 if "{response}" == "EXIT" then
     DiplomacyManager.CloseSession(sid)
-    LuaEvents.DiplomacyActionView_ShowIngameUI()
-    pcall(function() Events.HideLeaderScreen() end)
     print("OK:SESSION_CLOSED")
     print("{SENTINEL}"); return
 end
@@ -302,6 +310,7 @@ def build_check_diplomacy_session_state(other_player_id: int) -> str:
     Must be called in a SEPARATE TCP round-trip from AddResponse to give
     the C++ engine time to process the response and transition/close
     the session naturally.  Returns SESSION_OPEN or SESSION_CLOSED.
+    Read-only: the screen is build_restore_diplo_ui's business.
     """
     return f"""
 local me = Game.GetLocalPlayer()
@@ -309,8 +318,6 @@ local sid = DiplomacyManager.FindOpenSessionID(me, {other_player_id})
 if sid and sid >= 0 then
     print("SESSION_OPEN|" .. sid)
 else
-    pcall(function() LuaEvents.DiplomacyActionView_ShowIngameUI() end)
-    pcall(function() Events.HideLeaderScreen() end)
     print("SESSION_CLOSED")
 end
 print("{SENTINEL}")
@@ -465,7 +472,8 @@ def build_war_close_session(other_player_id: int) -> str:
     """Phase 1: close the war diplomacy session (InGame context).
 
     After this, DiplomacyActionView transitions to OVERVIEW_MODE (intel screen).
-    Must wait ~1s for the engine event to process before phase 2.
+    Must wait ~1s for the engine event to process before phase 2
+    (build_restore_diplo_ui).
     """
     sentinel = SENTINEL
     return f"""
@@ -480,25 +488,114 @@ print("{sentinel}")
 """
 
 
-def build_war_dismiss_view() -> str:
-    """Phase 2: force-dismiss DiplomacyActionView from OVERVIEW_MODE (InGame context).
+@dataclass
+class DiploUi:
+    """What build_restore_diplo_ui found, after anything it did."""
 
-    NaturalWonderPopup_Shown triggers OnBlockingPopupShown → OnForceClose →
-    CloseFocusedState(true) → Close() which calls UninitializeView + ShowIngameUI
-    (balancing InitializeView's HideIngameUI).  NaturalWonderPopup_Closed then
-    balances NW's own BulkHide(true) entry.
+    open_sessions: int  # diplomacy sessions the local player still has open
+    view_showing: bool  # DiplomacyActionView or DiplomacyDealView is up
+    scene_showing: bool  # the leader scene behind them
+    queue_disabled: bool  # UIManager:IsPopupQueueDisabled()
+    did: list[str]  # "deal", "close", "forced", "scene", "queue"
 
-    Must be called in a SEPARATE Lua execution from CloseSession — the engine
-    fires OnDiplomacySessionClosed asynchronously, so the view needs a frame to
-    transition from CONVERSATION_MODE to OVERVIEW_MODE first.
+    @property
+    def clean(self) -> bool:
+        """No diplomacy screen is up and queued popups are drawn again."""
+        return not (self.view_showing or self.scene_showing or self.queue_disabled)
+
+
+def build_restore_diplo_ui(force: bool = False) -> str:
+    """Put the UI back the way the game's own Close() leaves it (InGame context).
+
+    Run it in a LATER bridge call than the Lua that opened or closed a
+    session. DiplomacyActionView reacts to both one frame or more after that
+    Lua returns: a session we request and close in one go still opens the
+    screen afterwards (deal mode, then the overview), with the HUD
+    bulk-hidden, the leader scene up and the popup queue off.
+
+    With a session still open nothing is touched: that screen is a real
+    encounter. Otherwise:
+
+    - A deal screen still up is hidden with DiploPopup_HideDeal, the event
+      DiplomacyActionView fires when a deal session closes.
+    - A diplomacy screen still up is made to run its own Close(), which a
+      context outside it cannot call: NaturalWonderPopup_Shown reaches its
+      OnBlockingPopupShown -> OnForceClose -> Close(). That hides it,
+      releases the engine event it holds (UI.ReferenceCurrentEvent), fires
+      DiploScene_SceneClosed (leader scene hidden, popup queue on) and
+      DiplomacyActionView_ShowIngameUI, matching the hide its
+      InitializeView did. NaturalWonderPopup_Closed takes back the bulk
+      hide InGame.lua added for the "popup".
+    - ``force``: a screen that ignored that is hidden from outside, as this
+      code used to do every time. Last resort: the screen then keeps its
+      engine event and its "initialized" flag until a person opens and
+      closes it.
+    - With no diplomacy screen up, a leader scene left showing or a popup
+      queue left off is repaired (_LUA_REOPEN_POPUP_QUEUE).
+
+    Hiding the screen from outside is what left Hunter's Start Turn screen
+    undrawn on 2026-12-17: the popup queue stayed off, and at the end of the
+    turn the screen, being hidden, skipped the close the game gives it.
+
+    Prints DIPLO_UI|<open sessions>|<view showing>|<scene showing>|<queue
+    disabled>|<what was done, comma separated> (parse_restore_diplo_ui).
     """
-    return """
-LuaEvents.NaturalWonderPopup_Shown()
-LuaEvents.NaturalWonderPopup_Closed()
-pcall(function() Events.HideLeaderScreen() end)
-print("OK:VIEW_DISMISSED")
+    forced = (
+        """
+        if mcpShown(DAV) then
+            pcall(function() ContextPtr:LookUpControl(DAV):SetHide(true) end)
+            pcall(function() Events.HideLeaderScreen() end)
+            pcall(function() LuaEvents.DiplomacyActionView_ShowIngameUI() end)
+            did[#did + 1] = "forced"
+        end"""
+        if force
+        else ""
+    )
+    return f"""
+local me = Game.GetLocalPlayer()
+local DAV, DDV = "/InGame/DiplomacyActionView", "/InGame/DiplomacyDealView"
+{_LUA_DIPLO_UI_STATE}
+{_LUA_REOPEN_POPUP_QUEUE}
+local open = 0
+for other = 0, 62 do
+    if other ~= me then
+        local ok, sid = pcall(function() return DiplomacyManager.FindOpenSessionID(me, other) end)
+        if ok and sid and sid >= 0 then open = open + 1 end
+    end
+end
+local did = {{}}
+if open == 0 then
+    if mcpShown(DDV) then
+        pcall(function() LuaEvents.DiploPopup_HideDeal() end)
+        did[#did + 1] = "deal"
+    end
+    if mcpShown(DAV) then
+        pcall(function() LuaEvents.NaturalWonderPopup_Shown() end)
+        pcall(function() LuaEvents.NaturalWonderPopup_Closed() end)
+        did[#did + 1] = "close"{forced}
+    end
+    mcpReopenQueue(did)
+end
+print("DIPLO_UI|" .. open .. "|" .. tostring(mcpShown(DAV) or mcpShown(DDV)) .. "|" .. tostring(mcpShown("/InGame/LeaderScene")) .. "|" .. tostring(mcpQueueOff()) .. "|" .. table.concat(did, ","))
 print("{SENTINEL}")
-""".replace("{SENTINEL}", SENTINEL)
+"""
+
+
+def parse_restore_diplo_ui(lines: list[str]) -> DiploUi | None:
+    """The DIPLO_UI line of build_restore_diplo_ui, or None when the game gave none."""
+    for line in lines:
+        if line.startswith("DIPLO_UI|"):
+            p = line.split("|")
+            if len(p) < 6:
+                return None
+            return DiploUi(
+                open_sessions=int(p[1]) if p[1].isdigit() else 0,
+                view_showing=p[2] == "true",
+                scene_showing=p[3] == "true",
+                queue_disabled=p[4] == "true",
+                did=[d for d in p[5].split(",") if d],
+            )
+    return None
 
 
 def build_deal_options_query(other_player_id: int) -> str:
@@ -1052,8 +1149,8 @@ def build_propose_peace(other_player_id: int) -> str:
     """Propose white peace to a civilization we're at war with (InGame context).
 
     Session type is "MAKE_PEACE" (not "PROPOSE_PEACE_DEAL" which silently fails).
-    After sending the deal, close the session with NEGATIVE+CloseSession loop,
-    then ShowIngameUI + Events.HideLeaderScreen() to restore HUD and dismiss 3D leader.
+    After sending the deal, close the session with NEGATIVE+CloseSession loop;
+    the caller then runs build_restore_diplo_ui for the screen it leaves up.
     """
     return f"""
 local me = Game.GetLocalPlayer()

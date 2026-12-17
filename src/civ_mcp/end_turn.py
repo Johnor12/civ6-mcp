@@ -667,6 +667,32 @@ async def _interrupted_text(gs: GameState, st: hotseat.HotseatStatus) -> str:
     )
 
 
+async def _ensure_turn_screen_drawn(conn, nxt: hotseat.HotseatStatus) -> str:
+    """Repair a next player's turn-change screen the game is not drawing; say so when there was one.
+
+    A diplomacy screen that was not closed by its own code leaves the popup
+    queue off, and the turn-change screen is a queued popup: the next player
+    then sees the map with PLEASE WAIT and no Start Turn button (Hunter,
+    2026-12-17, for 40 minutes). The preflight's dismiss_popup already
+    repairs the queue before the turn ends; this is the check after the
+    seat has moved. Never raises.
+    """
+    if not nxt.turn_screen_undrawn:
+        return ""
+    log.warning("turn-change screen of %s is not drawn: popup queue disabled", nxt.leader)
+    if await hotseat.reopen_popup_queue(conn) is not True:
+        return (
+            f" WARNING: {nxt.leader_display}'s Start Turn screen is NOT DRAWN (the popup "
+            "queue is disabled and the repair did not take): the monitor shows the map with "
+            "PLEASE WAIT. Tell the operator at once; nobody should press Enter there, it "
+            "ends the turn."
+        )
+    return (
+        " (The popup queue had been left off by a diplomacy screen, so that screen was "
+        "not drawn; it was repaired and the Start Turn button is showing.)"
+    )
+
+
 @dataclass
 class EndTurnResult:
     text: str
@@ -709,6 +735,7 @@ async def execute_hotseat_end_turn(gs: GameState, leader: str) -> EndTurnResult:
         return EndTurnResult(await _interrupted_text(gs, st))
     except RuntimeError as e:
         return EndTurnResult(f"Turn NOT ended — {e}")
+    screen_note = await _ensure_turn_screen_drawn(conn, nxt)
     save_name = await hotseat.suggest_save_name(conn)
     try:
         await hotseat.save_hotseat(conn, save_name)
@@ -726,6 +753,7 @@ async def execute_hotseat_end_turn(gs: GameState, leader: str) -> EndTurnResult:
     text = (
         f"TURN {st.turn} ENDED for {st.leader_display}. The game is now on the "
         f"turn-change screen of {nxt.leader_display} ('{nxt.player_name}', {turn_note})."
+        + screen_note
         + save_note
         + " Stand-in finished: every game tool is locked until begin_standin_turn is "
         "called again. Do not call end_turn again."

@@ -39,6 +39,7 @@ from civ_mcp.lua.cities import (  # noqa: F401
     parse_city_production_response,
 )
 from civ_mcp.lua.diplomacy import (  # noqa: F401
+    DiploUi,
     build_check_diplomacy_session_state,
     build_check_war_state,
     build_deal_options_query,
@@ -51,15 +52,16 @@ from civ_mcp.lua.diplomacy import (  # noqa: F401
     build_propose_peace,
     build_propose_trade,
     build_respond_to_deal,
+    build_restore_diplo_ui,
     build_test_trade,
     build_send_diplo_action,
     build_war_close_session,
-    build_war_dismiss_view,
     parse_deal_options_response,
     parse_test_trade_response,
     parse_diplomacy_response,
     parse_diplomacy_sessions,
     parse_pending_deals_response,
+    parse_restore_diplo_ui,
 )
 from civ_mcp.lua.congress import (  # noqa: F401
     build_register_wc_voter,
